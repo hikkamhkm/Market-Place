@@ -1,0 +1,8 @@
+{
+  "name": "@grocery/dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/Dashboard.tsx",
+  "dependencies": { "@grocery/shared": "0.1.0", "react": "19.2.3" }
+}

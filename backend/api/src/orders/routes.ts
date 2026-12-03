@@ -1,0 +1,140 @@
+import { orderActions, orderStatuses } from '@grocery/shared';
+import { Router, type RequestHandler } from 'express';
+import type { Knex } from 'knex';
+import { z } from 'zod';
+import { pageResult, pagination, uuid, type LocationRow } from '../catalog/catalog.js';
+import { currentActor, requireRole, type Actor } from '../identity/identity.js';
+import { checkoutQuote, placeOrder } from './checkout.js';
+import { missingOrder, performAction } from './fulfillment.js';
+import { checkoutInput, idempotencyKey, quoteInput, type EventRow, type ItemRow, type OrderRow } from './model.js';
+
+const orderQuery = pagination.extend({ status: z.enum(orderStatuses).optional(), locationId: uuid.optional() });
+const emptyBody = z.strictObject({}).default({});
+
+interface OrderViewRow extends OrderRow {
+  location_name: string;
+  location_kind: LocationRow['kind'];
+  rider_id: string | null;
+  rider_name: string | null;
+}
+
+function scopedOrders(db: Knex, actor: Actor) {
+  const orders = db('orders').join('locations', 'orders.location_id', 'locations.id')
+    .leftJoin('delivery_assignments as assignments', 'assignments.order_id', 'orders.id')
+    .leftJoin('users as riders', 'assignments.rider_id', 'riders.id')
+    .select<OrderViewRow[]>(
+      'orders.*', 'locations.name as location_name', 'locations.kind as location_kind',
+      'assignments.rider_id', 'riders.name as rider_name',
+    );
+  if (actor.role === 'customer') orders.where('orders.customer_id', actor.id);
+  if (actor.role === 'rider') orders.where('assignments.rider_id', actor.id);
+  if (actor.role === 'shop') {
+    orders.where('locations.kind', 'shop').whereExists(
+      db('location_memberships').select(db.raw('1')).whereRaw('location_memberships.location_id = orders.location_id')
+        .where('user_id', actor.id),
+    );
+  }
+  return orders;
+}
+
+function summary(order: OrderViewRow, actor: Actor) {
+  const showRider = actor.role === 'admin';
+  return {
+    id: order.id, status: order.status, cashStatus: order.cash_status, currency: 'LKR',
+    location: { id: order.location_id, kind: order.location_kind, name: order.location_name },
+    deliveryArea: order.delivery_area_name, subtotalMinor: Number(order.subtotal_minor), feeMinor: order.fee_minor,
+    totalMinor: Number(order.total_minor), createdAt: order.created_at, updatedAt: order.updated_at,
+    ...(showRider && { rider: order.rider_id && { id: order.rider_id, name: order.rider_name } }),
+  };
+}
+
+async function details(db: Knex, actor: Actor, id: string) {
+  const order = await scopedOrders(db, actor).where('orders.id', id).first();
+  if (!order) missingOrder();
+  const rows = await db<ItemRow>('order_items').where({ order_id: id }).orderBy('name').orderBy('product_id');
+  const history = await db<EventRow>('order_events').where({ order_id: id }).orderBy('sequence').limit(250);
+  const showContact = actor.role === 'customer' || actor.role === 'admin'
+    || (actor.role === 'rider' && !['delivered', 'cancelled', 'returned'].includes(order.status));
+  return {
+    ...summary(order, actor), pickupAddress: actor.role === 'customer' ? undefined : order.pickup_address,
+    ...(showContact && { deliveryAddress: order.delivery_address, contactPhone: order.contact_phone }),
+    items: rows.map((item) => ({
+      productId: item.product_id, name: item.name, unit: item.unit, quantity: item.quantity, priceMinor: item.price_minor,
+    })),
+    history: history.map((event) => ({ action: event.action, status: event.status, at: event.created_at })),
+  };
+}
+
+export function orderRoutes(db: Knex, signedIn: RequestHandler) {
+  const router = Router();
+
+  router.post('/checkout/quote', signedIn, async (req, res) => {
+    requireRole(currentActor(res), 'customer');
+    res.json({ quote: await checkoutQuote(db, quoteInput.parse(req.body)) });
+  });
+
+  router.post('/orders', signedIn, async (req, res) => {
+    const actor = currentActor(res);
+    requireRole(actor, 'customer');
+    const result = await placeOrder(db, actor.id, idempotencyKey.parse(req.get('Idempotency-Key')), checkoutInput.parse(req.body));
+    res.location(`/api/v1/orders/${result.id}`).status(result.created ? 201 : 200)
+      .json({ order: await details(db, actor, result.id) });
+  });
+
+  const listOrders = (activeAssignments: boolean): RequestHandler => async (req, res) => {
+    const actor = currentActor(res);
+    const { status, locationId, page, limit } = orderQuery.parse(req.query);
+    const query = scopedOrders(db, actor);
+    if (status) query.where('orders.status', status);
+    if (locationId) query.where('orders.location_id', locationId);
+    if (activeAssignments) {
+      requireRole(actor, 'rider');
+      query.whereIn('orders.status', ['placed', 'packing', 'ready', 'picked_up', 'delivery_failed']);
+    }
+    const rows = await query.orderBy('orders.created_at', 'desc').orderBy('orders.id', 'desc')
+      .limit(limit + 1).offset((page - 1) * limit);
+    res.json(pageResult(rows.map((row) => summary(row, actor)), page, limit));
+  };
+  router.get('/orders', signedIn, listOrders(false));
+  router.get('/rider/assignments', signedIn, listOrders(true));
+
+  router.get('/orders/:id', signedIn, async (req, res) => {
+    res.json({ order: await details(db, currentActor(res), uuid.parse(req.params.id)) });
+  });
+
+  router.get('/admin/riders', signedIn, async (req, res) => {
+    requireRole(currentActor(res), 'admin');
+    const { page, limit } = pagination.parse(req.query);
+    const rows = await db('users').where({ role: 'rider', active: true }).select('id', 'name')
+      .orderBy('name').orderBy('id').limit(limit + 1).offset((page - 1) * limit);
+    res.json(pageResult(rows, page, limit));
+  });
+
+  router.post('/orders/:id/assignment', signedIn, async (req, res) => {
+    const id = uuid.parse(req.params.id);
+    const { riderId } = z.strictObject({ riderId: uuid }).parse(req.body);
+    const actor = currentActor(res);
+    await performAction(db, actor, id, idempotencyKey.parse(req.get('Idempotency-Key')), { name: 'assign', riderId });
+    res.json({ order: await details(db, actor, id) });
+  });
+
+  router.post('/orders/:id/:action', signedIn, async (req, res) => {
+    const id = uuid.parse(req.params.id);
+    const name = z.enum(orderActions).parse(req.params.action);
+    const key = idempotencyKey.parse(req.get('Idempotency-Key'));
+    const actor = currentActor(res);
+    if (name === 'deliver') {
+      const { cashCollected } = z.strictObject({ cashCollected: z.literal(true) }).parse(req.body);
+      await performAction(db, actor, id, key, { name, cashCollected });
+    } else if (name === 'confirm-return') {
+      const { restock } = z.strictObject({ restock: z.boolean() }).parse(req.body);
+      await performAction(db, actor, id, key, { name, restock });
+    } else {
+      emptyBody.parse(req.body);
+      await performAction(db, actor, id, key, { name });
+    }
+    res.json({ order: await details(db, actor, id) });
+  });
+
+  return router;
+}

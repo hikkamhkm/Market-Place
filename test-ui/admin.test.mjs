@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { orderFixture } from '../backend/api/test/order-fixtures.mjs';
+import { hashPassword } from '../backend/api/dist/identity/password.js';
+
+test('admin dashboard signs in, shows warehouse inventory, packs an order, and assigns a rider', async (t) => {
+  const { admin, db, origin, quote, place, rider } = await orderFixture(t);
+  const password = randomUUID();
+  await db('users').where({ id: admin.id }).update({ password_hash: await hashPassword(password) });
+  const created = await place(await quote());
+  assert.equal(created.status, 201);
+
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1160, height: 800 } });
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(`${origin}/admin/`);
+  await page.getByRole('heading', { name: 'Admin Dashboard', exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Shop Owner Dashboard', exact: true }).waitFor();
+  await page.getByLabel('Email address').fill(admin.email);
+  await page.getByLabel('Password').fill(password);
+  await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await page.getByRole('button', { name: 'Inventory', exact: true }).click();
+  await page.getByText('Test rice', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Orders', exact: true }).click();
+  await page.getByRole('button', { name: new RegExp(created.data.order.id.slice(0, 8)) }).click();
+  await page.getByRole('button', { name: 'Start packing' }).click();
+  await page.getByText('Packing started.', { exact: true }).waitFor();
+  await page.getByLabel('Rider', { exact: true }).selectOption(rider.id);
+  await page.getByRole('button', { name: 'Assign rider' }).click();
+  await page.getByText('Rider assigned.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Mark ready' }).click();
+  await page.getByText('Order is ready for pickup.', { exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Shop Owner Dashboard', exact: true }).click();
+  await page.getByText('This dashboard requires a shop owner account.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Dashboard sections' }).count(), 0);
+  await page.getByRole('link', { name: 'Open Admin Dashboard', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Dashboard sections' }).waitFor();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await page.getByRole('button', { name: 'Log in', exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole('button', { name: 'Log in', exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});

@@ -1,0 +1,581 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  ApiError, createApi, formatLkr, orderStatuses, statusLabels,
+  type Area, type Order, type OrderSummary, type Page,
+  type Rider, type StaffLocation, type StockItem, type User,
+} from '@grocery/shared';
+import './dashboard.css';
+
+type StaffRole = 'admin' | 'shop';
+type Tab = 'orders' | 'inventory' | 'shops' | 'areas';
+const api = createApi();
+
+const portals = {
+  admin: { title: 'Admin Dashboard', path: '/admin/', description: 'Manage warehouse inventory, pack orders, and assign deliveries.' },
+  shop: { title: 'Shop Owner Dashboard', path: '/shop/', description: 'Manage your shop’s products and prepare orders for pickup.' },
+} satisfies Record<StaffRole, { title: string; path: string; description: string }>;
+
+function PortalLinks({ role }: { role: StaffRole }) {
+  return <nav className="portal-links" aria-label="Staff dashboards">
+    {Object.entries(portals).map(([key, portal]) => <a key={key} href={portal.path}
+      aria-current={role === key ? 'page' : undefined}>{portal.title}</a>)}
+  </nav>;
+}
+
+const tabs: { id: Tab; label: string }[] = [
+  { id: 'orders', label: 'Orders' },
+  { id: 'inventory', label: 'Inventory' },
+  { id: 'shops', label: 'Partner shops' },
+  { id: 'areas', label: 'Delivery areas' },
+];
+
+const sectionDescriptions: Record<Tab, string> = {
+  orders: 'Review orders and move them through packing and pickup.',
+  inventory: 'Review availability, update prices, and adjust stock.',
+  shops: 'Manage the partner shops customers can order from.',
+  areas: 'Set delivery coverage and fees.',
+};
+
+function cents(value: string) {
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(value);
+  if (!match) throw new Error('Enter a rupee amount with up to two decimal places.');
+  return Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
+}
+
+function useResource<T>(path: string | null, revision = 0) {
+  const [result, setResult] = useState<{ path: string; revision: number; data?: T; error?: string }>();
+  useEffect(() => {
+    if (!path) return;
+    let current = true;
+    api<T>(path).then(
+      (data) => { if (current) setResult({ path, revision, data }); },
+      (failure: Error) => { if (current) setResult({ path, revision, error: failure.message }); },
+    );
+    return () => { current = false; };
+  }, [path, revision]);
+
+  if (!path || result?.path !== path || result.revision !== revision) {
+    return { data: undefined, error: undefined, pending: Boolean(path) };
+  }
+  return { ...result, pending: false };
+}
+
+function useChange(after: () => void) {
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  async function change(operation: () => Promise<unknown>, message: string) {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await operation();
+      setNotice(message);
+      after();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'The update failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, notice, error, change };
+}
+
+function Feedback({ error, notice }: { error?: string; notice?: string }) {
+  return error ? <p role="alert" className="notice error">{error}</p> : notice
+    ? <p role="status" className="notice success">{notice}</p> : null;
+}
+
+function Loading({ pending, error }: { pending: boolean; error?: string }) {
+  return pending ? <p className="muted" role="status">Loading…</p> : <Feedback error={error} />;
+}
+
+function Pagination<T>({ result, page, move }: { result?: Page<T>; page: number; move: (page: number) => void }) {
+  if (!result || (!result.hasMore && page === 1)) return null;
+  return <nav className="pagination" aria-label="List pages">
+    <button className="secondary" disabled={page <= 1} onClick={() => move(page - 1)}>Previous</button>
+    <span>Page {page}</span>
+    <button className="secondary" disabled={!result.hasMore} onClick={() => move(page + 1)}>Next</button>
+  </nav>;
+}
+
+function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+  return <section className="panel">
+    <div className="panel-title"><h2>{title}</h2>{action}</div>
+    {children}
+  </section>;
+}
+
+function Login({ role, onSignIn }: { role: StaffRole; onSignIn: (user: User) => void }) {
+  const [applying, setApplying] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    try {
+      if (applying) {
+        await api('/auth/shop-applications', { method: 'POST', body: Object.fromEntries(data) });
+        setNotice('Application sent. You can log in once an admin approves your shop.');
+        setApplying(false);
+        return;
+      }
+      const response = await api<{ user: User }>('/auth/login', {
+        method: 'POST', body: { email: data.get('email'), password: data.get('password'), client: 'web' },
+      });
+      if (response.user.role !== 'admin' && response.user.role !== 'shop') {
+        await api('/auth/logout', { method: 'POST' });
+        throw new Error('Use an admin or shop owner account to log in here.');
+      }
+      onSignIn(response.user);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form key={String(applying)} className="login-form panel" onSubmit={submit}>
+      <h2>{applying ? 'Create a shop owner account' : 'Log in'}</h2>
+      {applying && <>
+        <p>Submit your shop details for admin review.</p>
+        <label>Owner name<input name="name" autoComplete="name" maxLength={100} required /></label>
+        <label>Shop name<input name="shopName" autoComplete="organization" maxLength={120} required /></label>
+        <label>Pickup address<input name="pickupAddress" autoComplete="street-address" maxLength={300} required /></label>
+      </>}
+      <label>Email address<input name="email" type="email" autoComplete="username" required /></label>
+      <label>Password{applying && <small>At least 12 characters</small>}
+        <input name="password" type="password" autoComplete={applying ? 'new-password' : 'current-password'}
+          minLength={applying ? 12 : undefined} maxLength={128} required />
+      </label>
+      <Feedback error={error} notice={notice} />
+      <button type="submit" disabled={busy}>{busy ? 'Please wait…' : applying ? 'Submit application' : 'Log in'}</button>
+      {role === 'shop' && <button className="secondary" type="button" disabled={busy} onClick={() => {
+        setError('');
+        setNotice('');
+        setApplying(!applying);
+      }}>{applying ? 'Back to log in' : 'Create account'}</button>}
+    </form>;
+}
+
+export function Dashboard({ role }: { role: StaffRole }) {
+  const [user, setUser] = useState<User | null>();
+  const [tab, setTab] = useState<Tab>('orders');
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
+  const pendingApplications = useResource<Page<ShopApplication>>(
+    role === 'admin' && user?.role === 'admin' && tab === 'orders' ? '/admin/shop-applications?limit=1' : null,
+  );
+  const portal = portals[role];
+  useEffect(() => {
+    api<{ user: User }>('/auth/me').then(
+      (result) => setUser(result.user),
+      () => setUser(null),
+    );
+  }, []);
+
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError('');
+    try {
+      await api('/auth/logout', { method: 'POST' });
+      setUser(null);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) setUser(null);
+      else setSignOutError(failure instanceof Error ? failure.message : 'Could not log out.');
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  if (user === undefined) return <main className="startup" role="status">Loading dashboard…</main>;
+  const logout = <button className="secondary" type="button" disabled={signingOut}
+    onClick={() => { void signOut(); }}>{signingOut ? 'Logging out…' : 'Log out'}</button>;
+  if (user?.role !== role) {
+    const ownPortal = user?.role === 'admin' || user?.role === 'shop' ? portals[user.role] : undefined;
+    return <main className={`login-page login-${role}`}>
+      <div className="login-intro">
+        <span className="brand"><span className="brand-icon" aria-hidden="true">G</span> Grocery Marketplace</span>
+        <h1>{portal.title}</h1>
+        <p>{portal.description}</p>
+        <PortalLinks role={role} />
+        <div className="login-photo" aria-hidden="true" />
+      </div>
+      {user ? <section className="login-form panel">
+        <h2>Logged in as {user.name}</h2>
+        <p>This dashboard requires {role === 'admin' ? 'an admin' : 'a shop owner'} account.</p>
+        {ownPortal && <a className="portal-link-primary" href={ownPortal.path}>Open {ownPortal.title}</a>}
+        <Feedback error={signOutError} />
+        {logout}
+      </section> : <Login role={role} onSignIn={(signedIn) => {
+        setTab('orders');
+        setUser(signedIn);
+      }} />}
+    </main>;
+  }
+
+  const allowedTabs = role === 'admin' ? tabs : tabs.filter((item) => item.id === 'orders' || item.id === 'inventory');
+  return <div className="shell">
+    <aside className="sidebar">
+      <div className="brand"><span className="brand-icon" aria-hidden="true">G</span><span>Grocery <br />Marketplace</span></div>
+      <nav className="section-nav" aria-label="Dashboard sections">
+        {allowedTabs.map((item) => <button key={item.id} aria-current={tab === item.id ? 'page' : undefined}
+          onClick={() => setTab(item.id)}>{item.label}</button>)}
+      </nav>
+      <div className="sidebar-footer">
+        <PortalLinks role={role} />
+        <div className="account">
+          <span className="account-avatar" aria-hidden="true">{user.name.slice(0, 1).toUpperCase()}</span>
+          <span className="account-name">{user.name}</span>{logout}
+        </div>
+      </div>
+    </aside>
+    <main className="workspace">
+      <header className="page-heading">
+        <p className="section-kicker">{tabs.find((item) => item.id === tab)?.label}</p>
+        <h1>{portal.title}</h1>
+        <p className="section-description">{sectionDescriptions[tab]}</p>
+      </header>
+      <Feedback error={signOutError} />
+      {tab === 'orders' && !!pendingApplications.data?.items.length && <div className="notice success" role="status">
+        <span>Shop applications are waiting for review. </span>
+        <button className="secondary" onClick={() => setTab('shops')}>Review applications</button>
+      </div>}
+      {tab === 'orders' && <Orders role={role} />}
+      {tab === 'inventory' && <Inventory role={role} />}
+      {role === 'admin' && tab === 'shops' && <Shops />}
+      {role === 'admin' && tab === 'areas' && <Areas />}
+    </main>
+  </div>;
+}
+
+function Orders({ role }: { role: StaffRole }) {
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [status, setStatus] = useState('');
+  const [selected, setSelected] = useState('');
+  const refresh = () => setRevision((value) => value + 1);
+  const result = useResource<Page<OrderSummary>>(`/orders?page=${page}${status ? `&status=${status}` : ''}`, revision);
+  return <div className="split">
+    <Panel title="Order queue" action={<button className="secondary" onClick={refresh}>Refresh</button>}>
+      <label className="filter">Status<select value={status} onChange={(event) => {
+        setStatus(event.target.value);
+        setPage(1);
+        setSelected('');
+      }}>
+        <option value="">All statuses</option>
+        {orderStatuses.map((value) => <option key={value} value={value}>{statusLabels[value]}</option>)}
+      </select></label>
+      <Loading {...result} />
+      {result.data?.items.length === 0 && <p className="empty">No orders in this queue.</p>}
+      {!!result.data?.items.length && <div className="list-heading"><span>Order</span><span>Total</span><span>Status</span></div>}
+      <div className="order-list">
+        {result.data?.items.map((order) => <button className="order-row" type="button" key={order.id}
+          aria-pressed={selected === order.id} onClick={() => setSelected(order.id)}>
+          <span><strong>{order.location.name}</strong><small>#{order.id.slice(0, 8)} · {order.deliveryArea}</small></span>
+          <span className="order-amount">{formatLkr(order.totalMinor)}</span>
+          <span className={`status ${order.status}`}>{statusLabels[order.status]}</span>
+        </button>)}
+      </div>
+      <Pagination result={result.data} page={page} move={(value) => { setPage(value); setSelected(''); }} />
+    </Panel>
+    {selected ? <OrderDetail key={selected} id={selected} role={role} revision={revision} refresh={refresh} />
+      : <Panel title="Order details"><p className="empty-panel">Select an order to see its items and available actions.</p></Panel>}
+  </div>;
+}
+
+function OrderDetail({ id, role, revision, refresh }: { id: string; role: StaffRole; revision: number; refresh: () => void }) {
+  const { data, pending, error } = useResource<{ order: Order }>(`/orders/${id}`, revision);
+  const [riderPage, setRiderPage] = useState(1);
+  const [riderId, setRiderId] = useState('');
+  const change = useChange(refresh);
+  const keys = useRef(new Map<string, string>());
+  const order = data?.order;
+  const assignable = role === 'admin' && order && ['placed', 'packing', 'ready', 'delivery_failed'].includes(order.status);
+  const riders = useResource<Page<Rider>>(assignable ? `/admin/riders?page=${riderPage}` : null);
+  const canPack = order && order.location.kind === (role === 'admin' ? 'warehouse' : 'shop');
+  const cancelable = order && ['placed', 'packing', 'ready'].includes(order.status);
+  const action = (name: string, body: object, message: string) => change.change(async () => {
+    const fingerprint = JSON.stringify([name, body]);
+    const key = keys.current.get(fingerprint) ?? crypto.randomUUID();
+    keys.current.set(fingerprint, key);
+    try {
+      await api(`/orders/${id}/${name}`, { method: 'POST', key, body });
+      keys.current.delete(fingerprint);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status < 500) keys.current.delete(fingerprint);
+      throw failure;
+    }
+  }, message);
+
+  return <Panel title={`Order #${id.slice(0, 8)}`}>
+    <Loading pending={pending} error={error} />
+    <Feedback error={change.error} notice={change.notice} />
+    {order && <>
+      <div className="order-meta">
+        <span className={`status ${order.status}`}>{statusLabels[order.status]}</span>
+        <strong>{formatLkr(order.totalMinor)}</strong>
+        <span className="muted">Cash {order.cashStatus}</span>
+      </div>
+      <dl className="facts">
+        <dt>Pickup</dt><dd>{order.pickupAddress}</dd>
+        <dt>Delivery area</dt><dd>{order.deliveryArea}</dd>
+        {order.deliveryAddress && <><dt>Delivery address</dt><dd>{order.deliveryAddress}</dd></>}
+        {order.contactPhone && <><dt>Contact phone</dt><dd>{order.contactPhone}</dd></>}
+        {role === 'admin' && <><dt>Rider</dt><dd>{order.rider?.name ?? 'Unassigned'}</dd></>}
+      </dl>
+      <ul className="line-list">
+        {order.items.map((item) => <li key={item.productId}><span>{item.quantity} × {item.name} <small>{item.unit}</small></span>
+          <strong>{formatLkr(item.priceMinor * item.quantity)}</strong></li>)}
+        <li><span>Delivery fee</span><strong>{formatLkr(order.feeMinor)}</strong></li>
+      </ul>
+      {assignable && <div className="assign">
+        <label>Rider<select aria-label="Rider" value={riderId} onChange={(event) => setRiderId(event.target.value)}>
+          <option value="">Select a rider</option>
+          {riders.data?.items.map((rider) => <option key={rider.id} value={rider.id}>{rider.name}</option>)}
+        </select></label>
+        <button disabled={!riderId || change.busy} onClick={() => { void action('assignment', { riderId }, 'Rider assigned.'); }}>
+          Assign rider
+        </button>
+        <Loading {...riders} />
+        <Pagination result={riders.data} page={riderPage} move={(page) => { setRiderPage(page); setRiderId(''); }} />
+      </div>}
+      <div className="actions">
+        {canPack && order.status === 'placed' && <button disabled={change.busy}
+          onClick={() => { void action('start-packing', {}, 'Packing started.'); }}>Start packing</button>}
+        {canPack && order.status === 'packing' && <button disabled={change.busy}
+          onClick={() => { void action('mark-ready', {}, 'Order is ready for pickup.'); }}>Mark ready</button>}
+        {cancelable && <button className="secondary danger" disabled={change.busy} onClick={() => {
+          if (window.confirm('Cancel this order and release its reserved stock?')) void action('cancel', {}, 'Order cancelled.');
+        }}>Cancel order</button>}
+        {role === 'admin' && order.status === 'delivery_failed' && <>
+          <button disabled={change.busy} onClick={() => { void action('retry-delivery', {}, 'Delivery reopened.'); }}>Retry delivery</button>
+          <button className="secondary" disabled={change.busy} onClick={() => {
+            if (!window.confirm('Have the items been physically returned?')) return;
+            const restock = window.confirm('Are the returned items suitable for resale?');
+            void action('confirm-return', { restock }, 'Return confirmed.');
+          }}>Confirm return</button>
+        </>}
+      </div>
+      <details className="history"><summary>Order history</summary>
+        <ol>{order.history.map((event, index) => <li key={`${event.at}-${index}`}>
+          {event.action === 'assign' ? 'Rider assigned' : statusLabels[event.status]} · {new Date(event.at).toLocaleString()}
+        </li>)}</ol>
+      </details>
+    </>}
+  </Panel>;
+}
+
+function Inventory({ role }: { role: StaffRole }) {
+  const [locPage, setLocPage] = useState(1);
+  const [locId, setLocId] = useState('');
+  const locations = useResource<Page<StaffLocation>>(`/staff/locations?page=${locPage}&kind=${role === 'admin' ? 'warehouse' : 'shop'}`);
+  const choices = locations.data?.items.filter((location) => location.kind === (role === 'admin' ? 'warehouse' : 'shop'));
+  const selected = choices?.find((location) => location.id === locId) ?? choices?.[0];
+  return <>
+    <div className="toolbar">
+      <label>Fulfillment location<select value={selected?.id ?? ''} onChange={(event) => setLocId(event.target.value)}>
+        <option value="" disabled>Select a location</option>
+        {choices?.map((location) => <option key={location.id} value={location.id}>{location.name}</option>)}
+      </select></label>
+      <Pagination result={locations.data} page={locPage} move={(page) => { setLocPage(page); setLocId(''); }} />
+    </div>
+    <Loading {...locations} />
+    {selected ? <Stock key={selected.id} location={selected} /> : locations.data && <p className="empty">No inventory location is assigned.</p>}
+  </>;
+}
+
+function Stock({ location }: { location: StaffLocation }) {
+  const [revision, setRevision] = useState(0);
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const refresh = () => setRevision((value) => value + 1);
+  const change = useChange(refresh);
+  const path = `/staff/locations/${location.id}/products`;
+  const stock = useResource<Page<StockItem>>(`${path}?page=${page}&q=${encodeURIComponent(query)}`, revision);
+
+  function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = new FormData(form);
+    void change.change(async () => {
+      await api(path, { method: 'POST', body: {
+        name: input.get('name'), unit: input.get('unit'), priceMinor: cents(String(input.get('price'))), onHand: Number(input.get('stock')),
+      } });
+      form.reset();
+    }, 'Product added.');
+  }
+
+  return <div className="split inventory-layout">
+    <Panel title={location.name} action={<button className="secondary" onClick={refresh}>Refresh</button>}>
+      <label className="filter">Find a product<input type="search" value={query}
+        onChange={(event) => { setQuery(event.target.value); setPage(1); }} /></label>
+      <Loading {...stock} />
+      {stock.data?.items.length === 0 && <p className="empty">No matching products.</p>}
+      {!!stock.data?.items.length && <div className="list-heading stock-heading"><span>Product</span><span>Price and stock</span></div>}
+      {stock.data?.items.map((item) => <StockRow key={item.id} item={item} path={path} refresh={refresh} />)}
+      <Pagination result={stock.data} page={page} move={setPage} />
+    </Panel>
+    <Panel title="Add product">
+      <form className="form-stack" onSubmit={add}>
+        <label>Product name<input name="name" required maxLength={160} /></label>
+        <label>Unit or pack size<input name="unit" required maxLength={40} placeholder="e.g. 500 g" /></label>
+        <label>Price (LKR)<input name="price" type="number" step="0.01" min="0.01" max="100000" required /></label>
+        <label>Opening stock<input name="stock" type="number" step="1" min="0" max="1000000" required /></label>
+        <Feedback error={change.error} notice={change.notice} />
+        <button disabled={change.busy}>Add product</button>
+      </form>
+    </Panel>
+  </div>;
+}
+
+function StockRow({ item, path, refresh }: { item: StockItem; path: string; refresh: () => void }) {
+  const change = useChange(refresh);
+  return <details className="stock-row">
+    <summary><span><strong>{item.name}</strong><small>{item.unit}{item.active ? '' : ' · Inactive'}</small></span>
+      <span>{formatLkr(item.priceMinor)}<small>{item.available} available · {item.reserved} reserved</small></span></summary>
+    <form className="inline-form" onSubmit={(event) => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      void change.change(() => api(`${path}/${item.id}`, { method: 'PATCH',
+        body: { priceMinor: cents(String(data.get('price'))), stockDelta: Number(data.get('delta')), active: data.has('active') },
+      }), 'Product updated.');
+    }}>
+      <label>Price (LKR)<input type="number" name="price" step="0.01" min="0.01" max="100000" defaultValue={(item.priceMinor / 100).toFixed(2)} required /></label>
+      <label>Stock adjustment<input type="number" name="delta" step="1" defaultValue={0} required /></label>
+      <label className="check"><input type="checkbox" name="active" defaultChecked={item.active} /> Available in catalog</label>
+      <button disabled={change.busy}>Save</button>
+      <Feedback error={change.error} notice={change.notice} />
+    </form>
+  </details>;
+}
+
+interface ShopApplication {
+  id: string;
+  name: string;
+  email: string;
+  shopName: string;
+  pickupAddress: string;
+}
+
+function ShopApplications({ onReviewed }: { onReviewed: () => void }) {
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((value) => value + 1);
+  const applications = useResource<Page<ShopApplication>>(`/admin/shop-applications?page=${page}`, revision);
+  const change = useChange(() => {
+    setPage(1);
+    refresh();
+    onReviewed();
+  });
+
+  return <Panel title="Pending shop applications" action={<button className="secondary" onClick={refresh}>Refresh applications</button>}>
+    <Loading {...applications} />
+    <Feedback error={change.error} notice={change.notice} />
+    {applications.data?.items.length === 0 && <p className="empty">No pending applications on this page.</p>}
+    <ul className="line-list">{applications.data?.items.map((application) => <li key={application.id} className="application-row">
+      <div><strong>{application.shopName}</strong>
+        <small>{application.name} · {application.email}</small>
+        <small>{application.pickupAddress}</small>
+      </div>
+      <div className="actions">
+        <button disabled={change.busy} onClick={() => {
+          void change.change(() => api(`/admin/shop-applications/${application.id}/review`, {
+            method: 'POST', body: { decision: 'approved' },
+          }), 'Shop owner approved.');
+        }}>Approve</button>
+        <button className="secondary danger" disabled={change.busy} onClick={() => {
+          if (!window.confirm(`Decline the application for ${application.shopName}?`)) return;
+          void change.change(() => api(`/admin/shop-applications/${application.id}/review`, {
+            method: 'POST', body: { decision: 'rejected' },
+          }), 'Application declined.');
+        }}>Decline</button>
+      </div>
+    </li>)}</ul>
+    <Pagination result={applications.data} page={page} move={setPage} />
+  </Panel>;
+}
+
+function Shops() {
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((value) => value + 1);
+  const result = useResource<Page<StaffLocation>>(`/staff/locations?kind=shop&page=${page}`, revision);
+  const change = useChange(refresh);
+  return <div className="shop-workspace">
+    <ShopApplications onReviewed={refresh} />
+    <div className="split">
+    <Panel title="Shop directory" action={<button className="secondary" onClick={refresh}>Refresh</button>}>
+      <Loading {...result} /><Feedback error={change.error} notice={change.notice} />
+      {result.data?.items.length === 0 && <p className="empty">No partner shops yet.</p>}
+      <ul className="line-list">{result.data?.items.map((shop) => <li key={shop.id}>
+        <span><strong>{shop.name}</strong><small>{shop.pickupAddress}</small></span>
+        <button className="secondary" disabled={change.busy} aria-label={`${shop.active ? 'Deactivate' : 'Activate'} ${shop.name}`}
+          onClick={() => { void change.change(() => api(`/admin/shops/${shop.id}`, {
+            method: 'PATCH', body: { active: !shop.active },
+          }), shop.active ? 'Shop deactivated.' : 'Shop activated.'); }}>{shop.active ? 'Deactivate' : 'Activate'}</button>
+      </li>)}</ul>
+      <Pagination result={result.data} page={page} move={setPage} />
+    </Panel>
+    <Panel title="Add partner shop">
+      <form className="form-stack" onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const data = new FormData(form);
+        void change.change(async () => {
+          await api('/admin/shops', { method: 'POST', body: Object.fromEntries(data) });
+          form.reset();
+        }, 'Partner shop added.');
+      }}>
+        <label>Shop name<input name="name" maxLength={120} required /></label>
+        <label>Pickup address<input name="pickupAddress" maxLength={300} required /></label>
+        <label>Existing manager email<input name="shopEmail" type="email" required /></label>
+        <button disabled={change.busy}>Add shop</button>
+      </form>
+    </Panel>
+    </div>
+  </div>;
+}
+
+function Areas() {
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((value) => value + 1);
+  const result = useResource<Page<Area>>(`/admin/delivery-areas?page=${page}`, revision);
+  const change = useChange(refresh);
+  return <div className="split">
+    <Panel title="Service areas" action={<button className="secondary" onClick={refresh}>Refresh</button>}>
+      <Loading {...result} /><Feedback error={change.error} notice={change.notice} />
+      {result.data?.items.length === 0 && <p className="empty">No delivery areas yet.</p>}
+      {result.data?.items.map((area) => <form className="inline-form area-row" key={area.id} onSubmit={(event) => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        void change.change(() => api(`/admin/delivery-areas/${area.id}`, {
+          method: 'PATCH', body: { feeMinor: cents(String(data.get('fee'))), active: data.has('active') },
+        }), 'Area updated.');
+      }}>
+        <strong>{area.name}</strong>
+        <label>Fee (LKR)<input type="number" name="fee" min="0" max="100000" step="0.01" defaultValue={(area.feeMinor / 100).toFixed(2)} required /></label>
+        <label className="check"><input type="checkbox" name="active" defaultChecked={area.active} /> Active</label>
+        <button disabled={change.busy}>Save</button>
+      </form>)}
+      <Pagination result={result.data} page={page} move={setPage} />
+    </Panel>
+    <Panel title="Add delivery area"><form className="form-stack" onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const data = new FormData(form);
+      void change.change(async () => {
+        await api('/admin/delivery-areas', { method: 'POST', body: { name: data.get('name'), feeMinor: cents(String(data.get('fee'))) } });
+        form.reset();
+      }, 'Area added.');
+    }}>
+      <label>Area name<input name="name" maxLength={120} required /></label>
+      <label>Fee (LKR)<input name="fee" type="number" min="0" max="100000" step="0.01" required /></label>
+      <button disabled={change.busy}>Add area</button>
+    </form></Panel>
+  </div>;
+}

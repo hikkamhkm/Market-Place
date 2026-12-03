@@ -1,0 +1,108 @@
+import type { OrderAction, OrderStatus } from '@grocery/shared';
+import type { Knex } from 'knex';
+import { managesLocation, type InventoryRow, type LocationRow } from '../catalog/catalog.js';
+import { HttpError } from '../http.js';
+import { requireRole, type Actor } from '../identity/identity.js';
+import { retryDeadlock } from './checkout.js';
+import { fingerprint, transitions, type AssignmentRow, type EventRow, type ItemRow, type OrderRow } from './model.js';
+
+type Action = { name: 'assign'; riderId: string }
+  | { name: 'deliver'; cashCollected: true }
+  | { name: 'confirm-return'; restock: boolean }
+  | { name: Exclude<OrderAction, 'deliver' | 'confirm-return'> };
+
+const dispatchableStatuses: OrderStatus[] = ['placed', 'packing', 'ready', 'delivery_failed'];
+
+export function missingOrder(): never {
+  throw new HttpError(404, 'ORDER_NOT_FOUND', 'Order not found.');
+}
+
+async function authorizeAction(db: Knex, actor: Actor, order: OrderRow, assignment: AssignmentRow | undefined, action: Action) {
+  if (action.name === 'assign' || action.name === 'retry-delivery' || action.name === 'confirm-return') {
+    requireRole(actor, 'admin');
+    return;
+  }
+  if (action.name === 'pickup' || action.name === 'deliver' || action.name === 'fail-delivery') {
+    requireRole(actor, 'rider');
+    if (assignment?.rider_id !== actor.id) missingOrder();
+    return;
+  }
+  if (action.name === 'cancel' && actor.role === 'customer') {
+    if (order.customer_id !== actor.id) missingOrder();
+    return;
+  }
+  requireRole(actor, 'admin', 'shop');
+  if (action.name === 'cancel' && actor.role === 'admin') return;
+  const location = await db<LocationRow>('locations').where({ id: order.location_id }).first();
+  if (!location || !(await managesLocation(db, actor, location))) missingOrder();
+}
+
+async function changeStock(tx: Knex.Transaction, orderId: string, action: Action) {
+  const consumes = action.name === 'pickup';
+  const releases = action.name === 'cancel';
+  const returns = action.name === 'confirm-return' && action.restock;
+  if (!consumes && !releases && !returns) return;
+
+  const lines = await tx<ItemRow>('order_items').where({ order_id: orderId }).orderBy('product_id');
+  for (const line of lines) {
+    const key = { location_id: line.location_id, product_id: line.product_id };
+    const row = await tx<InventoryRow>('location_products').where(key).forUpdate().first();
+    if (!row) throw new Error('Order inventory relationship missing.');
+    const onHand = row.on_hand + (returns ? line.quantity : consumes ? -line.quantity : 0);
+    const reserved = row.reserved - (consumes || releases ? line.quantity : 0);
+    if (reserved < 0 || onHand < reserved || onHand > 1_000_000) {
+      throw new HttpError(409, 'STOCK_CONFLICT', 'The inventory balance needs review before this action.');
+    }
+    await tx('location_products').where(key).update({ on_hand: onHand, reserved });
+  }
+}
+
+export function performAction(db: Knex, actor: Actor, id: string, key: string, action: Action) {
+  const requestHash = fingerprint(action);
+  return retryDeadlock(() => db.transaction(async (tx) => {
+    const order = await tx<OrderRow>('orders').where({ id }).forUpdate().first();
+    if (!order) missingOrder();
+    const assignment = await tx<AssignmentRow>('delivery_assignments').where({ order_id: id }).first();
+    await authorizeAction(tx, actor, order, assignment, action);
+
+    const existing = await tx<EventRow>('order_events').where({ order_id: id, actor_id: actor.id, action_key: key }).first();
+    if (existing) {
+      if (existing.request_hash !== requestHash) {
+        throw new HttpError(409, 'IDEMPOTENCY_CONFLICT', 'This action key already belongs to a different request.');
+      }
+      return;
+    }
+
+    let relatedUserId: string | undefined;
+    let status = order.status;
+    if (action.name === 'assign') {
+      if (!dispatchableStatuses.includes(order.status)) {
+        throw new HttpError(409, 'INVALID_TRANSITION', 'A rider cannot be assigned at this stage.');
+      }
+      const rider = await tx('users').where({ id: action.riderId, role: 'rider', active: true }).first();
+      if (!rider) throw new HttpError(422, 'RIDER_UNAVAILABLE', 'Choose an active rider.');
+      const values = { rider_id: action.riderId, assigned_by: actor.id, assigned_at: new Date() };
+      if (assignment) await tx('delivery_assignments').where({ order_id: id }).update(values);
+      else await tx('delivery_assignments').insert({ order_id: id, ...values });
+      relatedUserId = action.riderId;
+    } else {
+      const transition = transitions[action.name];
+      if (!(transition.from as OrderStatus[]).includes(order.status)) {
+        throw new HttpError(409, 'INVALID_TRANSITION', 'This action is unavailable at the current order stage.');
+      }
+      if (action.name === 'retry-delivery' && (!assignment || !(await tx('users').where({ id: assignment.rider_id, role: 'rider', active: true }).first()))) {
+        throw new HttpError(409, 'RIDER_REQUIRED', 'Assign an active rider before retrying delivery.');
+      }
+      await changeStock(tx, id, action);
+      status = transition.to;
+    }
+    const cashStatus = status === 'delivered' ? 'collected'
+      : status === 'cancelled' || status === 'returned' ? 'void' : order.cash_status;
+    await tx('orders').where({ id }).update({ status, cash_status: cashStatus, updated_at: new Date() });
+    await tx('order_events').insert({
+      order_id: id, actor_id: actor.id, action: action.name, status,
+      action_key: key, request_hash: requestHash, related_user_id: relatedUserId ?? null,
+      restocked: action.name === 'confirm-return' ? action.restock : null,
+    });
+  }));
+}

@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Grocery Marketplace",
+    "slug": "grocery-marketplace-customer",
+    "orientation": "portrait",
+    "ios": { "bundleIdentifier": "com.grocerymarketplace.customer" },
+    "android": { "package": "com.grocerymarketplace.customer" },
+    "plugins": ["expo-secure-store"]
+  }
+}

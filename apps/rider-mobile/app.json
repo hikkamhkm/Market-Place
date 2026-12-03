@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Grocery Marketplace Rider",
+    "slug": "grocery-marketplace-rider",
+    "orientation": "portrait",
+    "ios": { "bundleIdentifier": "com.grocerymarketplace.rider" },
+    "android": { "package": "com.grocerymarketplace.rider" },
+    "plugins": ["expo-secure-store"]
+  }
+}

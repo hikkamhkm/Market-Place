@@ -1,0 +1,38 @@
+{
+  "name": "grocery-marketplace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "^24.0.0" },
+  "workspaces": ["apps/*", "backend/api", "packages/*"],
+  "scripts": {
+    "build": "npm run build --workspace @grocery/shared && npm run build --workspace @grocery/api --workspace @grocery/admin-dashboard --workspace @grocery/shop-dashboard --workspace @grocery/customer-mobile --workspace @grocery/rider-mobile",
+    "build:api": "npm run build --workspace @grocery/shared && npm run build --workspace @grocery/api",
+    "build:admin": "npm run build --workspace @grocery/shared && npm run build --workspace @grocery/admin-dashboard",
+    "build:shop": "npm run build --workspace @grocery/shared && npm run build --workspace @grocery/shop-dashboard",
+    "build:customer": "npm run build --workspace @grocery/shared && npm run build --workspace @grocery/customer-mobile",
+    "build:rider": "npm run build --workspace @grocery/shared && npm run build --workspace @grocery/rider-mobile",
+    "dev:api": "npm run build:api && node --env-file-if-exists=.env --watch backend/api/dist/index.js",
+    "start:api": "node --env-file-if-exists=.env backend/api/dist/index.js",
+    "db:migrate": "node --env-file-if-exists=.env backend/database/tasks.mjs migrate",
+    "db:seed": "node --env-file-if-exists=.env backend/database/tasks.mjs seed",
+    "user:create": "node --env-file-if-exists=.env backend/database/provision-user.mjs",
+    "test:api": "npm run build:api && node --env-file-if-exists=.env --test --test-concurrency=1 backend/api/test/*.test.mjs",
+    "test:ui": "node --env-file-if-exists=.env --test --test-concurrency=1 test-ui/*.test.mjs",
+    "lint": "eslint .",
+    "verify": "npm run lint && npm run build && npm run test:api && npm run test:ui"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "eslint": "^10.0.0",
+    "playwright-core": "^1.57.0",
+    "globals": "^16.4.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0"
+  },
+  "overrides": {
+    "glob@^13": "^14.0.2",
+    "@expo/fingerprint": { "minimatch": "^11.0.1" },
+    "@expo/cli": { "zod": "^4.6.6" }
+  }
+}

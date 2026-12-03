@@ -1,0 +1,9 @@
+{
+  "name": "@grocery/shop-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "tsc --noEmit && vite build" },
+  "dependencies": { "@grocery/dashboard": "0.1.0", "react": "19.2.3", "react-dom": "19.2.3" },
+  "devDependencies": { "@types/react": "^19.2.0", "@types/react-dom": "^19.2.0", "vite": "^8.0.0" }
+}

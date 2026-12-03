@@ -1,0 +1,142 @@
+import { useEffect, useState } from 'react';
+import { AppState, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { formatLkr, type Order, type OrderSummary, type Page } from '@grocery/shared';
+import {
+  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, Row, Shell, SignIn, Status,
+  TextLine, useAction, useRemote, useSession,
+} from '@grocery/mobile-ui';
+
+type RiderSession = ReturnType<typeof useSession>;
+type DeliveryAction = 'pickup' | 'deliver' | 'fail-delivery';
+
+const confirmation = {
+  pickup: { prompt: 'Confirm you received the packed order from the pickup location.', button: 'Confirm pickup' },
+  deliver: { prompt: 'Confirm that you handed over the order and received the full cash amount.', button: 'Confirm cash and delivery' },
+  'fail-delivery': { prompt: 'Confirm the order could not be delivered. Follow dispatch instructions for returning it.', button: 'Confirm failed attempt' },
+} satisfies Record<DeliveryAction, { prompt: string; button: string }>;
+
+export function App() {
+  const auth = useSession('rider');
+  const account = useAction();
+  return <Shell maxWidth={1050}>
+    <View style={styles.banner}>
+      <Text style={styles.bannerKicker}>Grocery Marketplace</Text>
+      <Text accessibilityRole="header" style={styles.bannerTitle}>Rider deliveries</Text>
+      {auth.session
+        ? <View style={styles.account}>
+          <Text style={styles.bannerText}>{auth.session.user.name}</Text>
+          <Button label="Sign out" secondary disabled={account.busy} onPress={() => { void account.run(auth.signOut); }} />
+        </View>
+        : <Text style={styles.bannerText}>View assigned pickups and record deliveries.</Text>}
+    </View>
+    {auth.session === undefined && !auth.restoreError ? <Feedback pending />
+      : !auth.session ? <View style={styles.login}><SignIn portal="rider" fullPage signIn={auth.signIn} restoreError={auth.restoreError}
+        retryRestore={auth.retryRestore} useAnotherAccount={auth.useAnotherAccount} /></View>
+        : <>
+          <Feedback error={account.error} />
+          <Assignments auth={auth} />
+        </>}
+  </Shell>;
+}
+
+function Assignments({ auth }: { auth: RiderSession }) {
+  const { width } = useWindowDimensions();
+  const wide = width >= 820;
+  const [selected, setSelected] = useState('');
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((value) => value + 1);
+
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setRevision((value) => value + 1);
+    });
+    return () => listener.remove();
+  }, []);
+
+  const queue = useRemote<Page<OrderSummary>>(auth.api, `/rider/assignments?page=${page}`, revision);
+  const assignment = selected ? <Assignment key={selected} auth={auth} id={selected} revision={revision} refresh={refresh} /> : null;
+  return <View style={[styles.workArea, wide && styles.workAreaWide]}>
+    {!wide && assignment}
+    <View style={[styles.queue, wide && styles.queueWide]}>
+      <Row><Text accessibilityRole="header" style={styles.sectionTitle}>Active assignments</Text>
+        <Button label="Refresh assignments" secondary onPress={refresh} /></Row>
+      <Feedback {...queue} refresh={refresh} />
+      {queue.data?.items.length === 0 && <Card><TextLine muted>No active assignments.</TextLine></Card>}
+      {queue.data?.items.map((item) => <Card key={item.id}>
+        <View style={styles.assignmentMeta}>
+          <TextLine muted>#{item.id.slice(0, 8)}</TextLine><Status status={item.status} />
+        </View>
+        <Label>{item.location.name}</Label>
+        <TextLine muted>Delivery area · {item.deliveryArea}</TextLine>
+        <TextLine>Cash to collect · {formatLkr(item.totalMinor)}</TextLine>
+        <Button label={`Open assignment #${item.id.slice(0, 8)}`} secondary selected={selected === item.id}
+          onPress={() => setSelected(item.id)} />
+      </Card>)}
+      <Pager data={queue.data} page={page} move={setPage} />
+    </View>
+    {wide && assignment && <View style={styles.detailWide}>{assignment}</View>}
+  </View>;
+}
+
+function Assignment({ auth, id, revision, refresh }: {
+  auth: RiderSession; id: string; revision: number; refresh: () => void;
+}) {
+  const [selected, setSelected] = useState<DeliveryAction>();
+  const [notice, setNotice] = useState('');
+  const update = useAction();
+  const details = useRemote<{ order: Order }>(auth.api, `/orders/${id}`, revision);
+  const order = details.data?.order;
+  const mayConfirm = order && selected && (selected === 'pickup' ? order.status === 'ready' : order.status === 'picked_up');
+
+  function confirm(action: DeliveryAction) {
+    const user = auth.session?.user;
+    if (!user) return;
+    void update.run(async () => {
+      const body = action === 'deliver' ? { cashCollected: true } : {};
+      await idempotent(auth.api, 'delivery', user.id, `/orders/${id}/${action}`, body);
+      setNotice(action === 'pickup' ? 'Pickup recorded.' : action === 'deliver' ? 'Delivery and cash collection recorded.' : 'Failed delivery attempt recorded.');
+      setSelected(undefined);
+      refresh();
+    });
+  }
+
+  return <Card>
+    <Text accessibilityRole="header" style={styles.sectionTitle}>Assignment #{id.slice(0, 8)}</Text>
+    <Feedback {...details} refresh={refresh} />
+    {order && <>
+      <OrderInfo order={order} contact />
+      {mayConfirm && selected ? <>
+        <TextLine>{confirmation[selected].prompt}</TextLine>
+        <Row>
+          <Button label={confirmation[selected].button} disabled={update.busy} onPress={() => confirm(selected)} />
+          <Button label="Go back" secondary disabled={update.busy} onPress={() => { setSelected(undefined); update.clear(); }} />
+        </Row>
+      </> : order.status === 'ready'
+        ? <Button label="Record pickup" onPress={() => setSelected('pickup')} />
+        : order.status === 'picked_up' && <Row>
+          <Button label="Mark delivered" onPress={() => setSelected('deliver')} />
+          <Button label="Report failed attempt" secondary onPress={() => setSelected('fail-delivery')} />
+        </Row>}
+      {order.status === 'delivery_failed' && <TextLine muted>Waiting for dispatch to reopen the delivery or confirm the return.</TextLine>}
+    </>}
+    <Feedback error={update.error} />
+    {notice && <TextLine>{notice}</TextLine>}
+  </Card>;
+}
+
+const styles = StyleSheet.create({
+  banner: { padding: 25, borderRadius: 24, gap: 6, backgroundColor: '#203d2d' },
+  bannerKicker: { color: '#dce9ba', fontWeight: '800', fontSize: 11, letterSpacing: 1.5, textTransform: 'uppercase' },
+  bannerTitle: { color: '#f9f9ec', fontSize: 38, fontWeight: '800', letterSpacing: -1.7 },
+  bannerText: { color: '#e0e9d8', fontSize: 15, lineHeight: 22 },
+  account: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 8 },
+  login: { width: '100%', maxWidth: 930, alignSelf: 'center' },
+  workArea: { gap: 15 },
+  workAreaWide: { flexDirection: 'row', alignItems: 'flex-start' },
+  queue: { gap: 12, minWidth: 0 },
+  queueWide: { flex: 1 },
+  detailWide: { width: '53%' },
+  sectionTitle: { color: palette.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.45 },
+  assignmentMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+});
