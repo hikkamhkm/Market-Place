@@ -57,24 +57,29 @@ function Assignments({ auth }: { auth: RiderSession }) {
   const queue = useRemote<Page<OrderSummary>>(auth.api, `/rider/assignments?page=${page}`, revision);
   const assignment = selected ? <Assignment key={selected} auth={auth} id={selected} revision={revision} refresh={refresh} /> : null;
   return <View style={[styles.workArea, wide && styles.workAreaWide]}>
-    {!wide && assignment}
-    <View style={[styles.queue, wide && styles.queueWide]}>
-      <Row><Text accessibilityRole="header" style={styles.sectionTitle}>Active assignments</Text>
+    {!wide && assignment && <View style={styles.queue}>
+      <Button label="Back to assignments" secondary onPress={() => setSelected('')} />
+      {assignment}
+    </View>}
+    {(wide || !assignment) && <View style={[styles.queue, wide && styles.queueWide]}>
+      <Row><Text accessibilityRole="header" style={styles.sectionTitle}>My assignments</Text>
         <Button label="Refresh assignments" secondary onPress={refresh} /></Row>
       <Feedback {...queue} refresh={refresh} />
       {queue.data?.items.length === 0 && <Card><TextLine muted>No active assignments.</TextLine></Card>}
-      {queue.data?.items.map((item) => <Card key={item.id} tone={selected === item.id ? 'summary' : undefined}>
+      {!!queue.data?.items.length && <Card>
+      {queue.data.items.map((item) => <View key={item.id} style={styles.queueRow}>
         <View style={styles.assignmentMeta}>
           <TextLine muted>#{item.id.slice(0, 8)}</TextLine><Status status={item.status} />
         </View>
         <Label>{item.location.name}</Label>
         <TextLine muted>Delivery area · {item.deliveryArea}</TextLine>
-        <TextLine>Cash to collect · {formatLkr(item.totalMinor)}</TextLine>
+        <View style={styles.cashLine}><TextLine muted>Cash to collect</TextLine><Label>{formatLkr(item.totalMinor)}</Label></View>
         <Button label={`Open assignment #${item.id.slice(0, 8)}`} secondary selected={selected === item.id}
           onPress={() => setSelected(item.id)} />
-      </Card>)}
+      </View>)}
+      </Card>}
       <Pager data={queue.data} page={page} move={setPage} />
-    </View>
+    </View>}
     {wide && assignment && <View style={styles.detailWide}>{assignment}</View>}
   </View>;
 }
@@ -136,6 +141,8 @@ const styles = StyleSheet.create({
   workAreaWide: { flexDirection: 'row', alignItems: 'flex-start' },
   queue: { gap: 12, minWidth: 0 },
   queueWide: { flex: 1 },
+  queueRow: { borderTopWidth: 1, borderColor: palette.border, paddingTop: 12, gap: 6 },
+  cashLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   detailWide: { width: '53%' },
   sectionTitle: { color: palette.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.45 },
   assignmentMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

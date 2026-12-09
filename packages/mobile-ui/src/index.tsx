@@ -267,13 +267,16 @@ export function SignIn({ signIn, loginLabel = 'Sign in', register, portal = 'cus
   }
 
   return <View style={[styles.signInLayout, split && styles.signInSplit, rider && styles.riderSignIn]}>
-    <View style={[styles.signInArt, split && styles.signInArtSplit, rider && styles.riderSignInArt]}>
+    {(!rider || split) && <View style={[styles.signInArt, split && styles.signInArtSplit, rider && styles.riderSignInArt]}>
       <Image source={signInPhoto} resizeMode="cover" accessible={false}
         style={[styles.signInImage, rider && styles.riderSignInImage]} />
       <View style={styles.signInCaption}><Text style={styles.signInCaptionText}>{rider ? 'Rider access' : 'Shop from your account'}</Text></View>
-    </View>
+    </View>}
     <View style={[styles.signInForm, split && styles.signInFormSplit]}>
+    <View style={styles.signInHeading}>
+    <Text style={styles.eyebrow}>{rider ? 'Rider account' : 'Customer account'}</Text>
     <Text accessibilityRole="header" style={styles.signInTitle}>{create ? 'Create an account' : loginLabel}</Text>
+    </View>
     {create && <Field label="Name" value={name} onChangeText={setName} maxLength={100} autoComplete="name" />}
     <Field label="Email address" value={email} onChangeText={setEmail} keyboardType="email-address"
       autoCapitalize="none" autoComplete="email" maxLength={254} />
@@ -343,6 +346,7 @@ const styles = StyleSheet.create({
   signInCaptionText: { color: palette.white, fontWeight: '700', fontSize: 13 },
   signInForm: { padding: 22, gap: 14, justifyContent: 'center' },
   signInFormSplit: { flex: 1, padding: 34 },
+  signInHeading: { gap: 4, paddingBottom: 12, borderBottomWidth: 1, borderColor: palette.border },
   signInTitle: { color: palette.ink, fontSize: 32, letterSpacing: -1, fontWeight: '800' },
   safe: { flex: 1, backgroundColor: palette.page },
   flex: { flex: 1 },

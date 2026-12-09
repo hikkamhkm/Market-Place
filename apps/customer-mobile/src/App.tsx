@@ -112,15 +112,21 @@ export function App() {
       <Heading title="Your basket" eyebrow={source?.name} />
       {!cart.length ? <Card><TextLine>Your basket is empty.</TextLine><Button label="Browse groceries" onPress={() => setTab('browse')} /></Card>
         : <View style={[styles.basketLayout, wide && styles.basketWide]}>
-          <View style={styles.basketLines}>{cart.map(({ product, quantity }) => <Card key={product.id}>
-            <Label>{product.name}</Label><TextLine>{product.unit} · {formatLkr(product.priceMinor * quantity)}</TextLine>
+          <View style={styles.basketLines}><Card>
+            <Label>Items in your basket</Label>
+            {cart.map(({ product, quantity }) => <View key={product.id} style={styles.basketItem}>
+            <Label>{product.name}</Label><TextLine muted>{product.unit} · {formatLkr(product.priceMinor * quantity)}</TextLine>
             <Row>
               <Button label="−" accessibilityLabel={`Remove one ${product.name}`} secondary onPress={() => updateBasket(product, quantity - 1)} />
               <TextLine>Quantity {quantity}</TextLine>
               <Button label="+" accessibilityLabel={`Add one ${product.name}`} secondary disabled={quantity >= Math.min(99, product.available)}
                 onPress={() => updateBasket(product, quantity + 1)} />
             </Row>
-          </Card>)}</View>
+            </View>)}
+            <View style={styles.summaryLine}><Label>Items subtotal</Label><Label>{formatLkr(
+              cart.reduce((total, { product, quantity }) => total + product.priceMinor * quantity, 0),
+            )}</Label></View>
+          </Card></View>
           <View style={[styles.checkoutPanel, wide && styles.checkoutWide]}>
           {auth.session && source ? <Checkout key={source.id} source={source} cart={cart} auth={auth} complete={(id) => {
             setBaskets((values) => ({ ...values, [source.id]: [] }));
@@ -236,9 +242,9 @@ function Checkout({ source, cart, auth, complete }: {
     });
   }
 
-  return <Card>
+  return <View style={styles.basketLines}>
+    <Card>
     <Label>Delivery details</Label>
-    <TextLine muted>Pay cash when your order arrives.</TextLine>
     <Label>Delivery area</Label>
     <Feedback {...areas} refresh={() => setRevision((value) => value + 1)} />
     {areas.data?.items.length === 0 && <TextLine muted>No delivery areas are currently available.</TextLine>}
@@ -251,19 +257,25 @@ function Checkout({ source, cart, auth, complete }: {
       maxLength={300} multiline editable={!action.busy && !uncertain} />
     <Field label="Contact phone" value={phone} onChangeText={setPhone} autoComplete="tel"
       maxLength={25} keyboardType="phone-pad" editable={!action.busy && !uncertain} />
+    </Card>
+    <Card tone="summary">
+    <Label>Payment and total</Label>
+    <TextLine muted>Cash on delivery</TextLine>
     {confirmedQuote && <View style={styles.quote}>
-      <TextLine>Items · {formatLkr(confirmedQuote.subtotalMinor)}</TextLine>
-      <TextLine>Delivery fee · {formatLkr(confirmedQuote.feeMinor)}</TextLine>
-      <Label>Total · {formatLkr(confirmedQuote.totalMinor)}</Label>
+      <View style={styles.summaryLine}><TextLine>Items</TextLine><TextLine>{formatLkr(confirmedQuote.subtotalMinor)}</TextLine></View>
+      <View style={styles.summaryLine}><TextLine>Delivery fee</TextLine><TextLine>{formatLkr(confirmedQuote.feeMinor)}</TextLine></View>
+      <View style={styles.summaryLine}><Label>Total</Label><Label>{formatLkr(confirmedQuote.totalMinor)}</Label></View>
     </View>}
     <Feedback error={action.error} />
     {uncertain && <TextLine muted>If the connection was interrupted, retry this checkout or check My orders before placing another order.</TextLine>}
     <Button label={action.busy ? 'Please wait…' : confirmedQuote ? 'Place order' : 'Review total'} disabled={!canSubmit || action.busy}
       onPress={submit} />
-  </Card>;
+    </Card>
+  </View>;
 }
 
 function Tracking({ auth, initialId }: { auth: CustomerSession; initialId: string }) {
+  const { width } = useWindowDimensions();
   const [selected, setSelected] = useState(initialId);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
@@ -281,25 +293,30 @@ function Tracking({ auth, initialId }: { auth: CustomerSession; initialId: strin
   const order = details.data?.order;
 
   return <>
-    <Row><Label>Order history</Label><Button label="Refresh orders" secondary onPress={refresh} /></Row>
+    <Heading title="My orders" />
+    <View style={[styles.basketLayout, width >= 760 && styles.basketWide]}>
+    <View style={styles.basketLines}><Card>
+    <View style={styles.summaryLine}><Label>Order history</Label><Button label="Refresh orders" secondary onPress={refresh} /></View>
     <Feedback {...orders} refresh={refresh} />
     {orders.data?.items.length === 0 && <TextLine muted>Orders will appear here after checkout.</TextLine>}
-    {orders.data?.items.map((item) => <Card key={item.id}>
+    {orders.data?.items.map((item) => <View key={item.id} style={styles.basketItem}>
       <Row><Label>{item.location.name}</Label><Status status={item.status} /></Row>
       <TextLine muted>#{item.id.slice(0, 8)} · {formatLkr(item.totalMinor)}</TextLine>
       <Button label={`View order #${item.id.slice(0, 8)}`} secondary selected={selected === item.id}
         onPress={() => { setSelected(item.id); setConfirmCancel(false); action.clear(); }} />
-    </Card>)}
+    </View>)}
     <Pager data={orders.data} page={page} move={setPage} />
-    {selected && <Card>
+    </Card></View>
+    {selected && <View style={width >= 760 && styles.checkoutWide}><Card>
       <Label>Order #{selected.slice(0, 8)}</Label>
       <Feedback {...details} refresh={refresh} />
       {order && <>
         <OrderInfo order={order} contact />
         <Label>Updates</Label>
-        {order.history.map((event, index) => <TextLine key={`${event.at}-${index}`} muted>
-          {event.action === 'assign' ? 'Rider assigned' : statusLabels[event.status]} · {new Date(event.at).toLocaleString()}
-        </TextLine>)}
+        <View style={styles.timeline}>{order.history.map((event, index) => <View key={`${event.at}-${index}`} style={styles.timelineRow}>
+          <Label>{event.action === 'assign' ? 'Rider assigned' : statusLabels[event.status]}</Label>
+          <TextLine muted>{new Date(event.at).toLocaleString()}</TextLine>
+        </View>)}</View>
         {['placed', 'packing', 'ready'].includes(order.status) && (confirmCancel
           ? <Row>
             <Button label="Confirm cancellation" disabled={action.busy} onPress={() => {
@@ -316,7 +333,8 @@ function Tracking({ auth, initialId }: { auth: CustomerSession; initialId: strin
           : <Button label="Cancel order" secondary onPress={() => setConfirmCancel(true)} />)}
       </>}
       <Feedback error={action.error} />
-    </Card>}
+    </Card></View>}
+    </View>
   </>;
 }
 
@@ -350,7 +368,11 @@ const styles = StyleSheet.create({
   basketLayout: { gap: 14 },
   basketWide: { flexDirection: 'row', alignItems: 'flex-start' },
   basketLines: { flex: 1, gap: 10 },
+  basketItem: { borderTopWidth: 1, borderColor: palette.border, paddingTop: 12, gap: 6 },
+  summaryLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
   checkoutPanel: { minWidth: 0 },
   checkoutWide: { width: '44%' },
-  quote: { backgroundColor: palette.soft, borderRadius: 12, gap: 7, padding: 13 },
+  quote: { backgroundColor: palette.white, borderRadius: 12, gap: 8, padding: 12 },
+  timeline: { borderLeftWidth: 2, borderColor: palette.pale, paddingLeft: 12, gap: 12 },
+  timelineRow: { gap: 3 },
 });

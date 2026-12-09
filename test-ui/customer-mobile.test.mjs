@@ -45,6 +45,8 @@ test('customer app browses, confirms a COD quote, and safely retries checkout af
   await page.getByLabel('Street address').fill('Test delivery address');
   await page.getByLabel('Contact phone').fill('+94701234567');
   await page.getByRole('button', { name: 'Review total', exact: true }).click();
+  await page.getByText('Payment and total', { exact: true }).waitFor();
+  await page.getByText('LKR 335.00', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Place order', exact: true }).click();
   await page.getByText(/If the connection was interrupted/).waitFor();
   await page.getByRole('button', { name: 'Place order', exact: true }).click();

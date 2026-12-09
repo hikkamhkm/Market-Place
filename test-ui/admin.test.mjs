@@ -6,7 +6,7 @@ import { orderFixture } from '../backend/api/test/order-fixtures.mjs';
 import { hashPassword } from '../backend/api/dist/identity/password.js';
 
 test('admin dashboard signs in, shows warehouse inventory, packs an order, and assigns a rider', async (t) => {
-  const { admin, db, origin, quote, place, rider } = await orderFixture(t);
+  const { admin, areaId, db, origin, quote, place, rider } = await orderFixture(t);
   const password = randomUUID();
   await db('users').where({ id: admin.id }).update({ password_hash: await hashPassword(password) });
   const created = await place(await quote());
@@ -24,6 +24,12 @@ test('admin dashboard signs in, shows warehouse inventory, packs an order, and a
   await page.getByLabel('Email address').fill(admin.email);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Log in', exact: true }).click();
+  await page.getByRole('button', { name: 'Delivery areas', exact: true }).click();
+  const area = page.locator('form').filter({ hasText: areaId });
+  await area.getByLabel('Fee (LKR)').fill('150');
+  await area.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByText('Area updated.', { exact: true }).waitFor();
+  assert.equal((await db('delivery_areas').where({ id: areaId }).first()).fee_minor, 15000);
   await page.getByRole('button', { name: 'Inventory', exact: true }).click();
   await page.getByText('Test rice', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Orders', exact: true }).click();
