@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AppState, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { formatLkr, type Order, type OrderSummary, type Page } from '@grocery/shared';
 import {
-  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, Row, Shell, SignIn, Status,
+  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, radius, Row, Shell, SignIn, Status,
   TextLine, useAction, useRemote, useSession,
 } from '@grocery/mobile-ui';
 
@@ -20,7 +20,7 @@ export function App() {
   const account = useAction();
   return <Shell maxWidth={1050}>
     <View style={styles.banner}>
-      <Text style={styles.bannerKicker}>Grocery Marketplace</Text>
+      <Text style={styles.bannerKicker}>Eastern Fresh</Text>
       <Text accessibilityRole="header" style={styles.bannerTitle}>Rider deliveries</Text>
       {auth.session
         ? <View style={styles.account}>
@@ -63,7 +63,7 @@ function Assignments({ auth }: { auth: RiderSession }) {
         <Button label="Refresh assignments" secondary onPress={refresh} /></Row>
       <Feedback {...queue} refresh={refresh} />
       {queue.data?.items.length === 0 && <Card><TextLine muted>No active assignments.</TextLine></Card>}
-      {queue.data?.items.map((item) => <Card key={item.id}>
+      {queue.data?.items.map((item) => <Card key={item.id} tone={selected === item.id ? 'summary' : undefined}>
         <View style={styles.assignmentMeta}>
           <TextLine muted>#{item.id.slice(0, 8)}</TextLine><Status status={item.status} />
         </View>
@@ -105,7 +105,7 @@ function Assignment({ auth, id, revision, refresh }: {
     <Text accessibilityRole="header" style={styles.sectionTitle}>Assignment #{id.slice(0, 8)}</Text>
     <Feedback {...details} refresh={refresh} />
     {order && <>
-      <OrderInfo order={order} contact />
+      <OrderInfo order={order} contact showCash />
       {mayConfirm && selected ? <>
         <TextLine>{confirmation[selected].prompt}</TextLine>
         <Row>
@@ -126,10 +126,10 @@ function Assignment({ auth, id, revision, refresh }: {
 }
 
 const styles = StyleSheet.create({
-  banner: { padding: 25, borderRadius: 24, gap: 6, backgroundColor: '#203d2d' },
-  bannerKicker: { color: '#dce9ba', fontWeight: '800', fontSize: 11, letterSpacing: 1.5, textTransform: 'uppercase' },
-  bannerTitle: { color: '#f9f9ec', fontSize: 38, fontWeight: '800', letterSpacing: -1.7 },
-  bannerText: { color: '#e0e9d8', fontSize: 15, lineHeight: 22 },
+  banner: { padding: 20, borderRadius: radius.panel, gap: 6, backgroundColor: palette.green },
+  bannerKicker: { color: palette.pale, fontWeight: '700', fontSize: 13 },
+  bannerTitle: { color: palette.white, fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  bannerText: { color: palette.white, fontSize: 15, lineHeight: 22 },
   account: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 8 },
   login: { width: '100%', maxWidth: 930, alignSelf: 'center' },
   workArea: { gap: 15 },

@@ -150,11 +150,16 @@ export function useAction() {
 }
 
 export const palette = {
-  page: '#f7f6ef', white: '#ffffff', ink: '#162b21', muted: '#53645a', green: '#234c36',
-  pale: '#e5eed9', border: '#dce2d6', red: '#8a332c', redPale: '#faece6',
+  page: '#faf7ef', white: '#ffffff', ink: '#1c201e', muted: '#46534d', green: '#124736',
+  pale: '#b8ebd8', soft: '#edf6f0', border: '#c4cec6', red: '#8a332c', redPale: '#fcebe7',
+  amber: '#795100', amberPale: '#fff0d4', amberBorder: '#e3b762',
 };
 
-export function Shell({ children, maxWidth = 880 }: { children: ReactNode; maxWidth?: number }) {
+export const radius = { field: 12, panel: 16, pill: 999 } as const;
+
+export function Shell({ children, maxWidth = 880, footer }: {
+  children: ReactNode; maxWidth?: number; footer?: ReactNode;
+}) {
   const { width } = useWindowDimensions();
   return <SafeAreaProvider>
     <SafeAreaView style={styles.safe}>
@@ -164,6 +169,7 @@ export function Shell({ children, maxWidth = 880 }: { children: ReactNode; maxWi
           contentContainerStyle={[styles.page, { maxWidth, paddingHorizontal: width >= 760 ? 32 : 16 }]}>
           {children}
         </ScrollView>
+        {footer && <View style={styles.footer}>{footer}</View>}
       </KeyboardAvoidingView>
     </SafeAreaView>
   </SafeAreaProvider>;
@@ -176,8 +182,10 @@ export function Heading({ title, eyebrow }: { title: string; eyebrow?: string })
   </View>;
 }
 
-export function Card({ children }: { children: ReactNode }) {
-  return <View style={styles.card}>{children}</View>;
+export function Card({ children, tone }: { children: ReactNode; tone?: 'cash' | 'summary' }) {
+  return <View style={[styles.card, tone === 'cash' && styles.cashCard, tone === 'summary' && styles.summaryCard]}>
+    {children}
+  </View>;
 }
 
 export function Label({ children }: { children: ReactNode }) {
@@ -287,73 +295,93 @@ export function SignIn({ signIn, loginLabel = 'Sign in', register, portal = 'cus
 
 export function Status({ status }: { status: OrderStatus }) {
   const failed = status === 'delivery_failed' || status === 'cancelled';
-  return <Text style={[styles.status, failed && styles.statusError]}>{statusLabels[status]}</Text>;
+  const waiting = status === 'placed' || status === 'packing';
+  return <Text style={[styles.status, failed && styles.statusError, waiting && styles.statusWaiting]}>{statusLabels[status]}</Text>;
 }
 
-export function OrderInfo({ order, contact }: { order: Order; contact?: boolean }) {
+export function OrderInfo({ order, contact, showCash }: { order: Order; contact?: boolean; showCash?: boolean }) {
   return <>
-    <Row><Status status={order.status} /><Label>{formatLkr(order.totalMinor)}</Label></Row>
+    <Row><Status status={order.status} />{(!showCash || order.cashStatus !== 'due') && <Label>{formatLkr(order.totalMinor)}</Label>}</Row>
+    {showCash && order.cashStatus === 'due' && <Card tone="cash">
+      <Text style={styles.cashLabel}>Cash to collect</Text>
+      <Text style={styles.cashAmount}>{formatLkr(order.totalMinor)}</Text>
+      <TextLine muted>Collect when handing over the order.</TextLine>
+    </Card>}
     <View style={styles.orderAddress}>
+      <Text style={styles.eyebrow}>Pickup</Text>
       <Label>{order.location.name}</Label>
       {order.pickupAddress && <TextLine muted>Pickup · {order.pickupAddress}</TextLine>}
+    </View>
+    <View style={styles.orderAddress}>
+      <Text style={styles.eyebrow}>Delivery</Text>
       {contact && order.deliveryAddress && <TextLine>Delivery · {order.deliveryAddress}</TextLine>}
       {contact && order.contactPhone && <TextLine>Contact · {order.contactPhone}</TextLine>}
       <TextLine muted>{order.deliveryArea} · Cash {order.cashStatus}</TextLine>
     </View>
     <View style={styles.orderItems}>
-      {order.items.map((line) => <TextLine key={line.productId}>{line.quantity} × {line.name} · {line.unit}</TextLine>)}
-      <TextLine muted>Delivery fee · {formatLkr(order.feeMinor)}</TextLine>
+      <Label>Order items</Label>
+      {order.items.map((line) => <View key={line.productId} style={styles.itemRow}>
+        <TextLine>{line.quantity} × {line.name} · {line.unit}</TextLine>
+      </View>)}
+      <View style={styles.itemRow}><TextLine muted>Delivery fee · {formatLkr(order.feeMinor)}</TextLine></View>
     </View>
   </>;
 }
 
 const styles = StyleSheet.create({
   signInLayout: {
-    width: '100%', overflow: 'hidden', borderRadius: 24, backgroundColor: '#fff9ee', borderWidth: 1, borderColor: '#e8dcc6',
+    width: '100%', overflow: 'hidden', borderRadius: radius.panel, backgroundColor: palette.white, borderWidth: 1, borderColor: palette.border,
   },
   signInSplit: { flexDirection: 'row', minHeight: 410 },
-  signInArt: { height: 148, backgroundColor: '#efac58', overflow: 'hidden' },
+  signInArt: { height: 148, backgroundColor: palette.green, overflow: 'hidden' },
   signInArtSplit: { width: '46%', height: 'auto', minHeight: 410 },
-  riderSignIn: { backgroundColor: '#f1f7f3', borderColor: '#cfded5' },
-  riderSignInArt: { backgroundColor: '#265349' },
+  riderSignIn: { backgroundColor: palette.soft },
+  riderSignInArt: { backgroundColor: palette.green },
   signInImage: { width: '100%', height: '100%', position: 'absolute' },
   riderSignInImage: { width: '148%', left: '-34%', opacity: 0.82 },
-  signInCaption: { position: 'absolute', bottom: 12, left: 12, borderRadius: 16, backgroundColor: '#203d2d', paddingHorizontal: 12, paddingVertical: 6 },
-  signInCaptionText: { color: '#ffffff', fontWeight: '700', fontSize: 13 },
+  signInCaption: { position: 'absolute', bottom: 12, left: 12, borderRadius: radius.pill, backgroundColor: palette.green, paddingHorizontal: 12, paddingVertical: 6 },
+  signInCaptionText: { color: palette.white, fontWeight: '700', fontSize: 13 },
   signInForm: { padding: 22, gap: 14, justifyContent: 'center' },
   signInFormSplit: { flex: 1, padding: 34 },
   signInTitle: { color: palette.ink, fontSize: 32, letterSpacing: -1, fontWeight: '800' },
   safe: { flex: 1, backgroundColor: palette.page },
   flex: { flex: 1 },
   page: { flexGrow: 1, alignSelf: 'center', width: '100%', paddingVertical: 22, gap: 18 },
+  footer: { paddingHorizontal: 16, paddingVertical: 8, backgroundColor: palette.white, borderTopWidth: 1, borderColor: palette.border },
   headingBlock: { paddingVertical: 8, gap: 6 },
   eyebrow: { color: palette.green, fontSize: 11, fontWeight: '800', letterSpacing: 1.35, textTransform: 'uppercase' },
   heading: { color: palette.ink, fontSize: 37, fontWeight: '800', letterSpacing: -1.7 },
   title: { color: palette.ink, fontSize: 17, fontWeight: '700' },
   body: { color: palette.ink, fontSize: 15, lineHeight: 21 },
   muted: { color: palette.muted, fontSize: 14, lineHeight: 20 },
-  card: { padding: 19, gap: 12, backgroundColor: palette.white, borderWidth: 1, borderColor: palette.border, borderRadius: 19 },
+  card: { padding: 16, gap: 12, backgroundColor: palette.white, borderWidth: 1, borderColor: palette.border, borderRadius: radius.panel },
+  cashCard: { backgroundColor: palette.amberPale, borderColor: palette.amberBorder, borderLeftWidth: 4, gap: 4 },
+  summaryCard: { backgroundColor: palette.soft },
+  cashLabel: { color: palette.amber, fontSize: 14, fontWeight: '700' },
+  cashAmount: { color: palette.ink, fontSize: 30, fontWeight: '800' },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   button: {
     alignItems: 'center', justifyContent: 'center', minHeight: 44, paddingVertical: 9, paddingHorizontal: 15,
-    backgroundColor: palette.green, borderWidth: 1, borderColor: palette.green, borderRadius: 22,
+    backgroundColor: palette.green, borderWidth: 1, borderColor: palette.green, borderRadius: radius.pill,
   },
   secondary: { backgroundColor: palette.white, borderColor: palette.border },
-  selected: { backgroundColor: palette.pale, borderColor: '#a4b698' },
+  selected: { backgroundColor: palette.pale, borderColor: palette.pale },
   buttonText: { color: palette.white, fontSize: 14, fontWeight: '700', textAlign: 'center' },
   secondaryText: { color: palette.green },
   dimmed: { opacity: 0.6 },
   field: { gap: 4 },
   fieldLabel: { color: palette.ink, fontSize: 14, fontWeight: '600' },
   input: {
-    minHeight: 46, borderWidth: 1, borderColor: '#b3c2b5', backgroundColor: palette.white,
-    color: palette.ink, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 13, fontSize: 16,
+    minHeight: 46, borderWidth: 1, borderColor: palette.border, backgroundColor: palette.white,
+    color: palette.ink, borderRadius: radius.field, paddingVertical: 10, paddingHorizontal: 13, fontSize: 16,
   },
   multiline: { minHeight: 76, textAlignVertical: 'top' },
   errorBox: { backgroundColor: palette.redPale, borderRadius: 8, padding: 9, gap: 8 },
   errorText: { color: palette.red, fontSize: 14, lineHeight: 20 },
   status: { color: palette.green, backgroundColor: palette.pale, borderRadius: 12, paddingVertical: 4, paddingHorizontal: 8, fontWeight: '700' },
   statusError: { color: palette.red, backgroundColor: palette.redPale },
-  orderAddress: { gap: 5, borderLeftWidth: 3, borderLeftColor: '#9cb690', backgroundColor: '#f3f6ee', borderRadius: 9, padding: 12 },
+  statusWaiting: { color: palette.amber, backgroundColor: palette.amberPale },
+  orderAddress: { gap: 5, backgroundColor: palette.soft, borderRadius: radius.field, padding: 12 },
   orderItems: { gap: 5 },
+  itemRow: { borderTopWidth: 1, borderColor: palette.border, paddingVertical: 8 },
 });

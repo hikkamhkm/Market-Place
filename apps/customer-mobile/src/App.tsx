@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AppState, Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { AppState, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import {
   ApiError, formatLkr, statusLabels, type Area, type Location, type Order,
   type OrderSummary, type Page, type Product, type Quote,
@@ -66,16 +66,20 @@ export function App() {
     }} loginLabel="Log in" register fullPage={tab === 'account'} restoreError={auth.restoreError}
       retryRestore={auth.retryRestore} useAnotherAccount={auth.useAnotherAccount} />;
 
-  return <Shell maxWidth={1220}>
+  const navigation = <View style={styles.nav}>
+    <Button label="Browse" secondary selected={tab === 'browse'} onPress={() => setTab('browse')} />
+    <Button label={`Basket${cartCount ? ` (${cartCount})` : ''}`} secondary selected={tab === 'basket'} onPress={() => setTab('basket')} />
+    <Button label="My orders" secondary selected={tab === 'orders'} onPress={() => setTab('orders')} />
+  </View>;
+
+  return <Shell maxWidth={1220} footer={!wide && navigation}>
     <View style={[styles.masthead, wide && styles.mastheadWide]}>
       <View style={styles.brand}>
         <View style={styles.brandMark}><Text style={styles.brandLetter}>G</Text></View>
-        <Text style={styles.brandName}>Grocery Marketplace</Text>
+        <View><Text style={styles.sourceLabel}>Eastern Fresh</Text><Text style={styles.brandName}>Grocery Marketplace</Text></View>
       </View>
       <Row>
-        <Button label="Browse" secondary selected={tab === 'browse'} onPress={() => setTab('browse')} />
-        <Button label={`Basket${cartCount ? ` (${cartCount})` : ''}`} secondary selected={tab === 'basket'} onPress={() => setTab('basket')} />
-        <Button label="My orders" secondary selected={tab === 'orders'} onPress={() => setTab('orders')} />
+        {wide && navigation}
         {auth.session ? <Button label="Log out" secondary disabled={accountAction.busy} onPress={() => {
           void accountAction.run(async () => {
             await auth.signOut();
@@ -88,20 +92,10 @@ export function App() {
     <StaffLinks />
     {tab === 'account' && <View style={styles.authPanel}>{authentication}</View>}
     {tab === 'browse' && <>
-      <View style={[styles.hero, wide && styles.heroWide]}>
-        <View style={[styles.heroCopy, wide && styles.heroCopyWide]}>
-          <Text style={styles.kicker}>Eastern Sri Lanka</Text>
-          <Text accessibilityRole="header" style={[styles.display, wide && styles.displayTablet, width >= 1050 && styles.displayWide]}>
-            Fresh groceries,{'\n'}closer to home.
-          </Text>
-          <Text style={styles.heroDescription}>Order from the warehouse or choose a local grocery shop.</Text>
-        </View>
-        <MarketPhoto wide={wide} />
-      </View>
       <View style={[styles.sourcePicker, wide && styles.sourcePickerWide]}>
         <Row>
-          <Button label="Marketplace" secondary selected={kind === 'warehouse'} onPress={() => chooseKind('warehouse')} />
-          <Button label="Shops" secondary selected={kind === 'shop'} onPress={() => chooseKind('shop')} />
+          <Button label="Warehouse" secondary selected={kind === 'warehouse'} onPress={() => chooseKind('warehouse')} />
+          <Button label="Partner shops" secondary selected={kind === 'shop'} onPress={() => chooseKind('shop')} />
         </Row>
         <Feedback {...locations} refresh={() => setBrowseRevision((value) => value + 1)} />
         {locations.data?.items.length === 0 && <TextLine muted>No active locations are available.</TextLine>}
@@ -161,6 +155,12 @@ function Browse({ source, cart, update }: { source: Location; cart: CartLine[]; 
           onChangeText={(value) => { setQuery(value); setPage(1); }} maxLength={100} />
       </View>
     </View>
+    {!query.trim() && <View style={styles.hero}>
+      <MarketPhoto wide={width >= 760} />
+      <View style={styles.heroCopy}>
+        <Text style={styles.display}>Fresh groceries, closer to home</Text>
+      </View>
+    </View>}
     <Feedback {...products} refresh={() => setRevision((value) => value + 1)} />
     {products.data?.items.length === 0 && <Card><TextLine>No groceries match your search.</TextLine></Card>}
     <View style={[styles.catalog, { gap }]}>
@@ -321,24 +321,16 @@ function Tracking({ auth, initialId }: { auth: CustomerSession; initialId: strin
 }
 
 const styles = StyleSheet.create({
-  masthead: { gap: 12 },
+  masthead: { gap: 12, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between' },
   mastheadWide: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingBottom: 3 },
+  nav: { flexDirection: 'row', justifyContent: 'space-evenly', gap: 4, flexWrap: 'wrap' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   brandMark: { width: 39, height: 39, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.green },
-  brandLetter: { color: '#e4efb9', fontSize: 22, fontWeight: '800' },
+  brandLetter: { color: palette.white, fontSize: 22, fontWeight: '800' },
   brandName: { fontSize: 20, letterSpacing: -0.6, fontWeight: '800', color: palette.ink },
-  hero: { overflow: 'hidden', borderRadius: 24, backgroundColor: '#e7efda' },
-  heroWide: { flexDirection: 'row', minHeight: 278, alignItems: 'stretch' },
-  heroCopy: { paddingHorizontal: 21, paddingVertical: 17, gap: 7, flex: 1, justifyContent: 'center' },
-  heroCopyWide: { paddingHorizontal: 30, paddingVertical: 27 },
-  kicker: { textTransform: 'uppercase', color: '#385942', fontSize: 11, fontWeight: '800', letterSpacing: 2 },
-  display: {
-    color: palette.ink, fontSize: 36, lineHeight: 37, letterSpacing: -1.8, fontWeight: '700',
-    fontFamily: Platform.select({ android: 'serif', ios: 'Georgia', default: 'Georgia, Times New Roman, serif' }),
-  },
-  displayTablet: { fontSize: 43, lineHeight: 45, letterSpacing: -2.2 },
-  displayWide: { fontSize: 61, lineHeight: 61, letterSpacing: -3.7 },
-  heroDescription: { color: palette.muted, fontSize: 15, lineHeight: 22, maxWidth: 350 },
+  hero: { overflow: 'hidden', borderRadius: 16, backgroundColor: palette.green },
+  heroCopy: { paddingHorizontal: 16, paddingVertical: 10 },
+  display: { color: palette.white, fontSize: 19, lineHeight: 25, fontWeight: '700' },
   sourcePicker: {
     gap: 9, backgroundColor: palette.white, borderColor: palette.border, borderWidth: 1, padding: 13, borderRadius: 17,
   },
@@ -360,5 +352,5 @@ const styles = StyleSheet.create({
   basketLines: { flex: 1, gap: 10 },
   checkoutPanel: { minWidth: 0 },
   checkoutWide: { width: '44%' },
-  quote: { backgroundColor: '#edf2e6', borderRadius: 12, gap: 7, padding: 13 },
+  quote: { backgroundColor: palette.soft, borderRadius: 12, gap: 7, padding: 13 },
 });

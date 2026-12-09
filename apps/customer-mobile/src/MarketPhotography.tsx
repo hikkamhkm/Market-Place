@@ -31,6 +31,6 @@ export function ProductPhoto({ name }: { name: string }) {
 
 const styles = StyleSheet.create({
   hero: { width: '100%', height: 138 },
-  heroWide: { width: '49%', minHeight: 278, height: '100%' },
+  heroWide: { height: 185 },
   frame: { position: 'relative', aspectRatio: 1.58, overflow: 'hidden', backgroundColor: '#efe9d9' },
 });

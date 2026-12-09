@@ -47,7 +47,7 @@ test('shop dashboard exposes its own stock and packing queue without dispatch co
   await page.getByText('This dashboard requires an admin account.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Partner shops', exact: true }).count(), 0);
   await page.getByRole('link', { name: 'Open Shop Owner Dashboard', exact: true }).click();
-  await page.getByRole('heading', { name: 'Shop Owner Dashboard', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Packing queue', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await page.getByRole('button', { name: 'Log in', exact: true }).waitFor();
 });

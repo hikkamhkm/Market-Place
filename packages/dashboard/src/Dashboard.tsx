@@ -220,7 +220,7 @@ export function Dashboard({ role }: { role: StaffRole }) {
   const allowedTabs = role === 'admin' ? tabs : tabs.filter((item) => item.id === 'orders' || item.id === 'inventory');
   return <div className="shell">
     <aside className="sidebar">
-      <div className="brand"><span className="brand-icon" aria-hidden="true">G</span><span>Grocery <br />Marketplace</span></div>
+      <div className="brand"><span className="brand-icon" aria-hidden="true">E</span><span>Eastern Fresh<small>Grocery Marketplace</small></span></div>
       <nav className="section-nav" aria-label="Dashboard sections">
         {allowedTabs.map((item) => <button key={item.id} aria-current={tab === item.id ? 'page' : undefined}
           onClick={() => setTab(item.id)}>{item.label}</button>)}
@@ -235,8 +235,8 @@ export function Dashboard({ role }: { role: StaffRole }) {
     </aside>
     <main className="workspace">
       <header className="page-heading">
-        <p className="section-kicker">{tabs.find((item) => item.id === tab)?.label}</p>
-        <h1>{portal.title}</h1>
+        <p className="section-kicker">{portal.title}</p>
+        <h1>{tab === 'orders' ? (role === 'admin' ? 'Dispatch' : 'Packing queue') : tabs.find((item) => item.id === tab)?.label}</h1>
         <p className="section-description">{sectionDescriptions[tab]}</p>
       </header>
       <Feedback error={signOutError} />
@@ -259,7 +259,7 @@ function Orders({ role }: { role: StaffRole }) {
   const [selected, setSelected] = useState('');
   const refresh = () => setRevision((value) => value + 1);
   const result = useResource<Page<OrderSummary>>(`/orders?page=${page}${status ? `&status=${status}` : ''}`, revision);
-  return <div className="split">
+  return <div className={selected ? 'split order-workspace has-selection' : 'order-workspace'}>
     <Panel title="Order queue" action={<button className="secondary" onClick={refresh}>Refresh</button>}>
       <label className="filter">Status<select value={status} onChange={(event) => {
         setStatus(event.target.value);
@@ -271,19 +271,21 @@ function Orders({ role }: { role: StaffRole }) {
       </select></label>
       <Loading {...result} />
       {result.data?.items.length === 0 && <p className="empty">No orders in this queue.</p>}
-      {!!result.data?.items.length && <div className="list-heading"><span>Order</span><span>Total</span><span>Status</span></div>}
+      {!!result.data?.items.length && <div className="list-heading order-columns" aria-hidden="true">
+        <span>Order</span><span>Pickup location</span><span>Status</span><span>Total</span>
+      </div>}
       <div className="order-list">
         {result.data?.items.map((order) => <button className="order-row" type="button" key={order.id}
           aria-pressed={selected === order.id} onClick={() => setSelected(order.id)}>
-          <span><strong>{order.location.name}</strong><small>#{order.id.slice(0, 8)} · {order.deliveryArea}</small></span>
-          <span className="order-amount">{formatLkr(order.totalMinor)}</span>
+          <span className="order-id">#{order.id.slice(0, 8)}</span>
+          <span className="order-location"><strong>{order.location.name}</strong><small>{order.deliveryArea}</small></span>
           <span className={`status ${order.status}`}>{statusLabels[order.status]}</span>
+          <span className="order-amount">{formatLkr(order.totalMinor)}</span>
         </button>)}
       </div>
       <Pagination result={result.data} page={page} move={(value) => { setPage(value); setSelected(''); }} />
     </Panel>
-    {selected ? <OrderDetail key={selected} id={selected} role={role} revision={revision} refresh={refresh} />
-      : <Panel title="Order details"><p className="empty-panel">Select an order to see its items and available actions.</p></Panel>}
+    {selected && <OrderDetail key={selected} id={selected} role={role} revision={revision} refresh={refresh} />}
   </div>;
 }
 
