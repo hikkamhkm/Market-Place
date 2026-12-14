@@ -49,11 +49,12 @@ Products and variants must not become globally writable merely because their ide
 
 ## Variants and media: implementation boundary
 
-Variants and media are identified as required catalog capabilities, but are not currently represented by tables or API routes. When implemented, add them as additive migrations and routes:
+Categories, variants, and media are now represented by additive database tables. Existing product, inventory, pricing, and approval routes remain unchanged while the management API is extended.
 
-- `product_variants`: parent product/location reference, SKU, name/options, active status, and validation constraints.
-- `product_media`: product or variant reference, storage key/URL, media type, display order, and audit timestamps.
-- Variant inventory and pricing should remain location-scoped, following the existing `location_products` ownership pattern.
+- `categories`: hierarchical category names with optional `parent_id` and unique slugs.
+- `product_variants`: parent product/location reference, vendor-scoped SKU, name, price, stock, reserved stock, and active status.
+- `product_media`: product/variant reference, URL, thumbnail URL, display order, and creation timestamp.
+- Variant inventory and pricing remain location-scoped, following the existing `location_products` ownership pattern.
 - Media uploads must validate size/type, use generated storage names, and avoid exposing local filesystem paths.
 - New routes must call the existing location ownership check before querying or mutating variants or media.
 
