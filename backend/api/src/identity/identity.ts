@@ -16,6 +16,7 @@ export interface Actor {
 interface UserRow extends Actor {
   password_hash: string;
   active: number | boolean;
+  vendor_status?: 'pending' | 'approved' | 'rejected' | 'suspended' | null;
 }
 
 interface SessionOptions {
@@ -102,6 +103,17 @@ export async function createUser(db: Knex, input: unknown, role: Role, active = 
   return actor;
 }
 
+export async function resetPassword(db: Knex, input: unknown): Promise<void> {
+  const parsed = createUserInput.pick({ email: true, password: true }).parse(input);
+  const passwordHash = await hashPassword(parsed.password);
+  await db.transaction(async (tx) => {
+    const user = await tx<UserRow>('users').where({ email: parsed.email, active: true }).forUpdate().first('id');
+    if (!user) throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'No active account uses that email.');
+    await tx<UserRow>('users').where({ id: user.id }).update({ password_hash: passwordHash });
+    await tx('sessions').where({ user_id: user.id }).delete();
+  });
+}
+
 function throttle(attemptLimit: number): RequestHandler {
   const windowMs = 15 * 60 * 1000;
   const attempts = new Map<string, { count: number; expires: number }>();
@@ -148,6 +160,7 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
     await db.transaction(async (tx) => {
       const owner = await createUser(tx, details, 'shop', false);
       await tx('shop_applications').insert({ user_id: owner.id, shop_name: shopName, pickup_address: pickupAddress });
+      await tx('users').where({ id: owner.id }).update({ vendor_status: 'pending' });
     });
     res.status(201).json({ status: 'pending' });
   });
@@ -159,6 +172,9 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
     const record = await db<UserRow>('users').where({ email: input.email }).first();
     if (!(await verifyPassword(input.password, record?.password_hash)) || !record) {
       throw new HttpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
+    }
+    if (record.role === 'shop' && record.vendor_status === 'suspended') {
+      throw new HttpError(403, 'SHOP_SUSPENDED', 'Your vendor account is suspended. Contact the marketplace administrator.');
     }
     if (!record.active) {
       const application = record.role === 'shop'
@@ -176,6 +192,11 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
     const user = { id: record.id, name: record.name, email: record.email, role: record.role };
     const token = randomBytes(32).toString('base64url');
     await db.transaction(async (tx) => {
+      // Serialize session creation with password resets after password verification.
+      const current = await tx<UserRow>('users').where({ id: user.id }).forUpdate().first('password_hash', 'active');
+      if (!current?.active || current.password_hash !== record.password_hash) {
+        throw new HttpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
+      }
       await tx('sessions').where({ user_id: user.id }).andWhere('expires_at', '<=', new Date()).delete();
       await tx('sessions').insert({ token_hash: sessionHash(token), user_id: user.id, expires_at: new Date(Date.now() + sessionLifetime) });
     });

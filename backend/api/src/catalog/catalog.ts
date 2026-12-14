@@ -236,7 +236,9 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
         };
         await tx('locations').insert(location);
         await tx('location_memberships').insert({ location_id: location.id, user_id: id });
-        await tx('users').where({ id, role: 'shop' }).update({ active: true });
+        await tx('users').where({ id, role: 'shop' }).update({ active: true, vendor_status: 'approved', vendor_status_reason: null, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
+      } else {
+        await tx('users').where({ id, role: 'shop' }).update({ vendor_status: 'rejected', vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
       }
       await tx('shop_applications').where({ user_id: id })
         .update({ status: decision, reviewed_by: actor.id, reviewed_at: new Date() });
@@ -255,6 +257,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       };
       await tx('locations').insert(row);
       await tx('location_memberships').insert({ location_id: row.id, user_id: manager.id });
+      await tx('users').where({ id: manager.id }).update({ vendor_status: 'approved' });
       return row;
     });
     res.status(201).json({ location: publicLocation(location) });
@@ -268,6 +271,38 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     if (!changed && !(await db<LocationRow>('locations').where(key).first())) {
       throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Shop not found.');
     }
+    res.status(204).end();
+  });
+
+  router.post('/admin/shops/:id/suspend', signedIn, async (req, res) => {
+    const actor = currentActor(res);
+    requireRole(actor, 'admin');
+    const reason = z.strictObject({ reason: z.string().trim().min(1).max(500) }).parse(req.body).reason;
+    const locationId = uuid.parse(req.params.id);
+    await db.transaction(async (tx) => {
+      const location = await tx<LocationRow>('locations').where({ id: locationId, kind: 'shop' }).first();
+      if (!location) throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Shop not found.');
+      const member = await tx('location_memberships').where({ location_id: locationId }).first('user_id');
+      if (!member) throw new HttpError(409, 'SHOP_OWNER_MISSING', 'Shop owner not found.');
+      await tx('users').where({ id: member.user_id, role: 'shop' }).update({ active: false, vendor_status: 'suspended', vendor_status_reason: reason, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
+      await tx('locations').where({ id: locationId }).update({ active: false });
+      await tx('sessions').where({ user_id: member.user_id }).delete();
+    });
+    res.status(204).end();
+  });
+
+  router.post('/admin/shops/:id/reactivate', signedIn, async (req, res) => {
+    const actor = currentActor(res);
+    requireRole(actor, 'admin');
+    const locationId = uuid.parse(req.params.id);
+    await db.transaction(async (tx) => {
+      const location = await tx<LocationRow>('locations').where({ id: locationId, kind: 'shop' }).first();
+      if (!location) throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Shop not found.');
+      const member = await tx('location_memberships').where({ location_id: locationId }).first('user_id');
+      if (!member) throw new HttpError(409, 'SHOP_OWNER_MISSING', 'Shop owner not found.');
+      await tx('users').where({ id: member.user_id, role: 'shop' }).update({ active: true, vendor_status: 'approved', vendor_status_reason: null, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
+      await tx('locations').where({ id: locationId }).update({ active: true });
+    });
     res.status(204).end();
   });
 

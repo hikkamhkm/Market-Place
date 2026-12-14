@@ -1,0 +1,9 @@
+node_modules
+dist
+web-build
+.expo
+.local
+.git
+.env
+*.log
+coverage

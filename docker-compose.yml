@@ -1,0 +1,45 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: grocery-marketplace-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: grocery
+      MYSQL_USER: grocery_app
+      MYSQL_PASSWORD: grocery_dev_password
+      MYSQL_ROOT_PASSWORD: grocery_root_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - marketplace_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "grocery_app", "-pgrocery_dev_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: grocery-marketplace-api
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: mysql://grocery_app:grocery_dev_password@mysql:3306/grocery
+      MIGRATION_DATABASE_URL: mysql://root:grocery_root_password@mysql:3306/grocery
+      DEMO_PASSWORD: change-this-demo-password
+    ports:
+      - "3000:3000"
+    command: >-
+      sh -c "node backend/database/tasks.mjs migrate &&
+      node backend/database/tasks.mjs seed &&
+      node backend/api/dist/index.js"
+
+volumes:
+  marketplace_mysql_data:
