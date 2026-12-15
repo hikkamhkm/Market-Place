@@ -446,6 +446,8 @@ function Stock({ location }: { location: StaffLocation }) {
 
 function StockRow({ item, path, refresh }: { item: StockItem; path: string; refresh: () => void }) {
   const change = useChange(refresh);
+  const [variantForm, setVariantForm] = useState(false);
+  const [mediaForm, setMediaForm] = useState(false);
   return <details className="stock-row">
     <summary className="stock-heading"><span><strong>{item.name}</strong><small>{item.unit}{item.active ? '' : ' · Inactive'}</small></span>
       <span className="stock-price">{formatLkr(item.priceMinor)}</span>
@@ -463,6 +465,16 @@ function StockRow({ item, path, refresh }: { item: StockItem; path: string; refr
       <button disabled={change.busy}>Save</button>
       <Feedback error={change.error} notice={change.notice} />
     </form>
+    <div className="inline-form">
+      <button type="button" className="secondary" onClick={() => setVariantForm((value) => !value)}>Add variant</button>
+      <button type="button" className="secondary" onClick={() => setMediaForm((value) => !value)}>Add image URL</button>
+    </div>
+    {variantForm && <form className="inline-form" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void change.change(async () => { await api(`${path}/${item.id}/variants`, { method: 'POST', body: { skuCode: data.get('skuCode'), name: data.get('name'), priceMinor: cents(String(data.get('price'))), onHand: Number(data.get('stock')) } }); setVariantForm(false); }, 'Variant added.'); }}>
+      <input name="skuCode" placeholder="SKU" required /><input name="name" placeholder="Variant name" required /><input name="price" type="number" step="0.01" placeholder="Price" required /><input name="stock" type="number" min="0" placeholder="Stock" required /><button disabled={change.busy}>Save variant</button>
+    </form>}
+    {mediaForm && <form className="inline-form" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void change.change(async () => { await api(`${path}/${item.id}/media`, { method: 'POST', body: { url: data.get('url'), sortOrder: 0 } }); setMediaForm(false); }, 'Image URL added.'); }}>
+      <input name="url" type="url" placeholder="https://... image URL" required /><button disabled={change.busy}>Save image</button>
+    </form>}
   </details>;
 }
 
@@ -518,6 +530,7 @@ function Shops() {
   const change = useChange(refresh);
   return <div className="shop-workspace">
     <ShopApplications onReviewed={refresh} />
+    <Categories />
     <div className="split">
     <Panel title="Shop directory" action={<button className="secondary" onClick={refresh}>Refresh</button>}>
       <Loading {...result} /><Feedback error={change.error} notice={change.notice} />
@@ -556,6 +569,19 @@ function Shops() {
     </Panel>
     </div>
   </div>;
+}
+
+function Categories() {
+  const [revision, setRevision] = useState(0);
+  const categories = useResource<{ items: { id: string; name: string; slug: string }[] }>('/categories', revision);
+  const change = useChange(() => setRevision((value) => value + 1));
+  return <Panel title="Categories">
+    <Loading {...categories} />
+    <ul className="directory-list">{categories.data?.items.map((category) => <li key={category.id}><span><strong>{category.name}</strong><small>{category.slug}</small></span></li>)}</ul>
+    <form className="inline-form" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void change.change(async () => { await api('/admin/categories', { method: 'POST', body: { name: data.get('name'), slug: data.get('slug') } }); event.currentTarget.reset(); }, 'Category added.'); }}>
+      <input name="name" placeholder="Category name" required /><input name="slug" placeholder="category-slug" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" required /><button disabled={change.busy}>Add category</button><Feedback error={change.error} notice={change.notice} />
+    </form>
+  </Panel>;
 }
 
 function Areas() {

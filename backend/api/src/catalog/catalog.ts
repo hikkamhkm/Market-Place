@@ -44,6 +44,9 @@ export const pagination = z.object({
 });
 const locationQuery = pagination.extend({ kind: z.enum(['warehouse', 'shop']).optional() });
 const productQuery = pagination.extend({ q: z.string().trim().max(100).optional() });
+const categoryInput = z.strictObject({ name: shortName, slug: z.string().trim().min(1).max(140).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), parentId: uuid.optional().nullable() });
+const variantInput = z.strictObject({ skuCode: z.string().trim().min(1).max(80), name: shortName, priceMinor: price, onHand: quantity });
+const mediaInput = z.strictObject({ url: z.url().max(1000), thumbnailUrl: z.url().max(1000).optional(), sortOrder: z.number().int().min(0).max(10000).default(0) });
 
 const newProduct = z.strictObject({
   name: z.string().trim().min(1).max(160),
@@ -130,6 +133,11 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     res.json(pageResult(rows.map(areaView), page, limit));
   });
 
+  router.get('/categories', async (_req, res) => {
+    const rows = await db('categories').where({ active: true }).orderBy('name').select('id', 'parent_id as parentId', 'name', 'slug');
+    res.json({ items: rows });
+  });
+
   router.get('/locations/:id/products', async (req, res) => {
     const id = uuid.parse(req.params.id);
     if (!(await db('locations').where({ id, active: true }).first())) {
@@ -205,6 +213,57 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     res.json({ item: listingView(item, true) });
   });
 
+  router.post('/staff/locations/:id/products/:productId/variants', signedIn, async (req, res) => {
+    const actor = currentActor(res);
+    const location = await managedLocation(db, actor, uuid.parse(req.params.id));
+    const productId = uuid.parse(req.params.productId);
+    const input = variantInput.parse(req.body);
+    if (!(await db('location_products').where({ location_id: location.id, product_id: productId }).first())) throw new HttpError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');
+    const variant = { id: randomUUID(), location_id: location.id, product_id: productId, sku_code: input.skuCode, name: input.name, price_minor: input.priceMinor, on_hand: input.onHand, reserved: 0, active: true };
+    try { await db('product_variants').insert(variant); } catch (error) { if ((error as { code?: string }).code === 'ER_DUP_ENTRY') throw new HttpError(409, 'SKU_EXISTS', 'This SKU already exists for the shop.'); throw error; }
+    res.status(201).json({ variant });
+  });
+
+  router.get('/staff/locations/:id/products/:productId/variants', signedIn, async (req, res) => {
+    const location = await managedLocation(db, currentActor(res), uuid.parse(req.params.id));
+    const items = await db('product_variants').where({ location_id: location.id, product_id: uuid.parse(req.params.productId) }).orderBy('name');
+    res.json({ items });
+  });
+
+  router.patch('/staff/locations/:id/products/:productId/variants/:variantId', signedIn, async (req, res) => {
+    const actor = currentActor(res);
+    const location = await managedLocation(db, actor, uuid.parse(req.params.id));
+    const input = variantInput.partial().refine((value) => Object.keys(value).length > 0).parse(req.body);
+    const key = { id: uuid.parse(req.params.variantId), location_id: location.id, product_id: uuid.parse(req.params.productId) };
+    const changed = await db('product_variants').where(key).update({ ...(input.skuCode !== undefined && { sku_code: input.skuCode }), ...(input.name !== undefined && { name: input.name }), ...(input.priceMinor !== undefined && { price_minor: input.priceMinor }), ...(input.onHand !== undefined && { on_hand: input.onHand }) });
+    if (!changed && !(await db('product_variants').where(key).first())) throw new HttpError(404, 'VARIANT_NOT_FOUND', 'Variant not found.');
+    res.status(204).end();
+  });
+
+  router.post('/staff/locations/:id/products/:productId/media', signedIn, async (req, res) => {
+    const actor = currentActor(res);
+    const location = await managedLocation(db, actor, uuid.parse(req.params.id));
+    const productId = uuid.parse(req.params.productId);
+    const input = mediaInput.parse(req.body);
+    if (!(await db('location_products').where({ location_id: location.id, product_id: productId }).first())) throw new HttpError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');
+    const media = { id: randomUUID(), location_id: location.id, product_id: productId, url: input.url, thumbnail_url: input.thumbnailUrl ?? null, sort_order: input.sortOrder };
+    await db('product_media').insert(media);
+    res.status(201).json({ media });
+  });
+
+  router.get('/staff/locations/:id/products/:productId/media', signedIn, async (req, res) => {
+    const location = await managedLocation(db, currentActor(res), uuid.parse(req.params.id));
+    const items = await db('product_media').where({ location_id: location.id, product_id: uuid.parse(req.params.productId) }).orderBy('sort_order');
+    res.json({ items });
+  });
+
+  router.delete('/staff/locations/:id/products/:productId/media/:mediaId', signedIn, async (req, res) => {
+    const location = await managedLocation(db, currentActor(res), uuid.parse(req.params.id));
+    const removed = await db('product_media').where({ id: uuid.parse(req.params.mediaId), location_id: location.id, product_id: uuid.parse(req.params.productId) }).delete();
+    if (!removed) throw new HttpError(404, 'MEDIA_NOT_FOUND', 'Media not found.');
+    res.status(204).end();
+  });
+
   router.get('/admin/shop-applications', signedIn, async (req, res) => {
     requireRole(currentActor(res), 'admin');
     const { page, limit } = pagination.parse(req.query);
@@ -261,6 +320,23 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       return row;
     });
     res.status(201).json({ location: publicLocation(location) });
+  });
+
+  router.post('/admin/categories', signedIn, async (req, res) => {
+    requireRole(currentActor(res), 'admin');
+    const input = categoryInput.parse(req.body);
+    const category = { id: randomUUID(), parent_id: input.parentId ?? null, name: input.name, slug: input.slug, active: true };
+    try { await db('categories').insert(category); } catch (error) { if ((error as { code?: string }).code === 'ER_DUP_ENTRY') throw new HttpError(409, 'CATEGORY_EXISTS', 'Category slug already exists.'); throw error; }
+    res.status(201).json({ category: { id: category.id, parentId: category.parent_id, name: category.name, slug: category.slug, active: true } });
+  });
+
+  router.patch('/admin/categories/:id', signedIn, async (req, res) => {
+    requireRole(currentActor(res), 'admin');
+    const input = categoryInput.partial().refine((value) => Object.keys(value).length > 0).parse(req.body);
+    const id = uuid.parse(req.params.id);
+    const changed = await db('categories').where({ id }).update({ ...(input.name !== undefined && { name: input.name }), ...(input.slug !== undefined && { slug: input.slug }), ...(input.parentId !== undefined && { parent_id: input.parentId }), ...(req.body.active !== undefined && { active: z.boolean().parse(req.body.active) }) });
+    if (!changed && !(await db('categories').where({ id }).first())) throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Category not found.');
+    res.status(204).end();
   });
 
   router.patch('/admin/shops/:id', signedIn, async (req, res) => {
