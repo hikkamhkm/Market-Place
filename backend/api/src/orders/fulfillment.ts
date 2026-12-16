@@ -106,7 +106,7 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       action_key: key, request_hash: requestHash, related_user_id: relatedUserId ?? null,
       restocked: action.name === 'confirm-return' ? action.restock : null,
     });
-    if (actor.role === 'admin' && ['assign', 'retry-delivery', 'confirm-return'].includes(action.name)) {
+    if (actor.role === 'admin') {
       await recordAdminAudit(tx, actor.id, { action: `order_${action.name}`, entityType: 'order', entityId: id, reason: 'reason' in action ? action.reason : undefined, details: action });
     }
   }));

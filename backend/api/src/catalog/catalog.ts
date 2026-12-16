@@ -182,6 +182,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
         id: randomUUID(), location_id: location.id, product_id: product.id, actor_id: actor.id,
         event_type: 'created', stock_delta: input.onHand, price_minor: input.priceMinor, active: true,
       });
+      if (actor.role === 'admin') await recordAdminAudit(tx, actor.id, { action: 'inventory_created', entityType: 'product', entityId: product.id, details: { locationId: location.id } });
       return { ...inventory, name: product.name, unit: product.unit };
     });
     res.status(201).json({ item: listingView(item, true) });
@@ -207,6 +208,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
         id: randomUUID(), ...key, actor_id: actor.id, event_type: 'updated',
         stock_delta: delta, price_minor: values.price_minor, active: values.active,
       });
+      if (actor.role === 'admin') await recordAdminAudit(tx, actor.id, { action: 'inventory_updated', entityType: 'product', entityId: productId, details: { locationId: location.id, stockDelta: delta } });
       const product = await tx<{ id: string; name: string; unit: string }>('products').where({ id: productId }).first();
       if (!product) throw new Error('Inventory product relationship missing.');
       return { ...row, ...values, ...product };
