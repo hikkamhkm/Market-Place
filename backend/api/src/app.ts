@@ -5,6 +5,7 @@ import { handleError, HttpError, requestContext } from './http.js';
 import { identityRoutes, requireSession } from './identity/identity.js';
 import { catalogRoutes } from './catalog/catalog.js';
 import { orderRoutes } from './orders/routes.js';
+import { adminControlRoutes } from './admin/controls.js';
 
 export function createApp(db: Knex, options: {
   secureCookies?: boolean;
@@ -31,6 +32,7 @@ export function createApp(db: Knex, options: {
   const signedIn = requireSession(db, options);
   app.use('/api/v1', catalogRoutes(db, signedIn));
   app.use('/api/v1', orderRoutes(db, signedIn));
+  app.use('/api/v1', adminControlRoutes(db, signedIn));
   app.use('/admin', express.static(fileURLToPath(new URL('../../../apps/admin-dashboard/dist', import.meta.url))));
   app.use('/shop', express.static(fileURLToPath(new URL('../../../apps/shop-dashboard/dist', import.meta.url))));
   app.use(() => { throw new HttpError(404, 'NOT_FOUND', 'Resource not found.'); });

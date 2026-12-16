@@ -41,10 +41,10 @@ test('shop order is packed only by its shop and drawn only from its inventory', 
   assert.equal(packing.data.order.contactPhone, undefined);
   assert.equal((await action(id, 'start-packing', otherManager)).status, 404);
   assert.equal((await action(id, 'start-packing', admin)).status, 404);
-  assert.equal((await action(id, 'assignment', manager, { riderId: rider.id })).status, 403);
+  assert.equal((await action(id, 'assignment', manager, { riderId: rider.id, reason: 'Not an admin' })).status, 403);
   assert.equal((await action(id, 'start-packing', manager)).data.order.status, 'packing');
   assert.equal((await action(id, 'mark-ready', manager)).data.order.status, 'ready');
-  assert.equal((await action(id, 'assignment', admin, { riderId: rider.id })).status, 200);
+  assert.equal((await action(id, 'assignment', admin, { riderId: rider.id, reason: 'Dispatch approved' })).status, 200);
   assert.equal((await request(`/orders/${id}`, { token: rider.token })).data.order.pickupAddress, 'Test pickup');
   assert.equal((await action(id, 'pickup', rider)).status, 200);
   assert.equal((await action(id, 'deliver', rider, { cashCollected: true })).data.order.status, 'delivered');

@@ -17,7 +17,7 @@ test('rider app shows assigned orders and records pickup and cash delivery', asy
   const order = created.data.order;
   assert.equal((await action(order.id, 'start-packing', admin)).status, 200);
   assert.equal((await action(order.id, 'mark-ready', admin)).status, 200);
-  assert.equal((await action(order.id, 'assignment', admin, { riderId: rider.id })).status, 200);
+  assert.equal((await action(order.id, 'assignment', admin, { riderId: rider.id, reason: 'Dispatch approved' })).status, 200);
 
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE });
   t.after(() => browser.close());
@@ -36,6 +36,8 @@ test('rider app shows assigned orders and records pickup and cash delivery', asy
   const page = await signIn(rider.email);
   await page.getByRole('button', { name: `Open assignment #${order.id.slice(0, 8)}`, exact: true }).click();
   await page.getByText('Pickup · Test pickup', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Back to assignments', exact: true }).click();
+  await page.getByRole('button', { name: `Open assignment #${order.id.slice(0, 8)}`, exact: true }).click();
   await page.getByRole('button', { name: 'Record pickup', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm pickup', exact: true }).click();
   await page.getByRole('button', { name: 'Mark delivered', exact: true }).click();

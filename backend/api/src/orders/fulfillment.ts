@@ -5,11 +5,13 @@ import { HttpError } from '../http.js';
 import { requireRole, type Actor } from '../identity/identity.js';
 import { retryDeadlock } from './checkout.js';
 import { fingerprint, transitions, type AssignmentRow, type EventRow, type ItemRow, type OrderRow } from './model.js';
+import { recordAdminAudit } from '../admin/controls.js';
 
-type Action = { name: 'assign'; riderId: string }
+type Action = { name: 'assign'; riderId: string; reason: string }
   | { name: 'deliver'; cashCollected: true }
-  | { name: 'confirm-return'; restock: boolean }
-  | { name: Exclude<OrderAction, 'deliver' | 'confirm-return'> };
+  | { name: 'confirm-return'; restock: boolean; reason: string }
+  | { name: Exclude<OrderAction, 'deliver' | 'confirm-return' | 'retry-delivery'>; reason?: string }
+  | { name: 'retry-delivery'; reason: string };
 
 const dispatchableStatuses: OrderStatus[] = ['placed', 'packing', 'ready', 'delivery_failed'];
 
@@ -104,5 +106,8 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       action_key: key, request_hash: requestHash, related_user_id: relatedUserId ?? null,
       restocked: action.name === 'confirm-return' ? action.restock : null,
     });
+    if (actor.role === 'admin' && ['assign', 'retry-delivery', 'confirm-return'].includes(action.name)) {
+      await recordAdminAudit(tx, actor.id, { action: `order_${action.name}`, entityType: 'order', entityId: id, reason: 'reason' in action ? action.reason : undefined, details: action });
+    }
   }));
 }

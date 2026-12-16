@@ -7,7 +7,7 @@ import {
 import './dashboard.css';
 
 type StaffRole = 'admin' | 'shop';
-type Tab = 'orders' | 'inventory' | 'shops' | 'areas';
+type Tab = 'orders' | 'inventory' | 'shops' | 'areas' | 'controls';
 const api = createApi();
 
 const portals = {
@@ -27,6 +27,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'inventory', label: 'Inventory' },
   { id: 'shops', label: 'Partner shops' },
   { id: 'areas', label: 'Delivery areas' },
+  { id: 'controls', label: 'Admin controls' },
 ];
 
 const sectionDescriptions: Record<Tab, string> = {
@@ -34,6 +35,7 @@ const sectionDescriptions: Record<Tab, string> = {
   inventory: 'Review availability, update prices, and adjust stock.',
   shops: 'Manage the partner shops customers can order from.',
   areas: 'Set delivery coverage and fees.',
+  controls: 'Review audit events and handle operational issues.',
 };
 
 function cents(value: string) {
@@ -254,8 +256,15 @@ export function Dashboard({ role }: { role: StaffRole }) {
       {tab === 'inventory' && <Inventory role={role} />}
       {role === 'admin' && tab === 'shops' && <Shops />}
       {role === 'admin' && tab === 'areas' && <Areas />}
+      {role === 'admin' && tab === 'controls' && <AdminControls />}
     </main>
   </div>;
+}
+
+function AdminControls() {
+  const audit = useResource<Page<{ id: string; action: string; entityType: string; entityId: string; reason?: string; actorName: string; createdAt: string }>>('/admin/audit-events');
+  const issues = useResource<Page<{ id: string; title: string; description: string; status: string; entity_type: string; entity_id: string }>>('/admin/issues');
+  return <div className="split"><Panel title="Audit trail"><Loading {...audit} /><ol>{audit.data?.items.map((event) => <li key={event.id}>{event.action} · {event.entityType} · {event.actorName} · {event.reason ?? 'No reason'} · {new Date(event.createdAt).toLocaleString()}</li>)}</ol></Panel><Panel title="Issues"><Loading {...issues} /><ul className="directory-list">{issues.data?.items.map((issue) => <li key={issue.id}><strong>{issue.title}</strong><small>{issue.status} · {issue.description}</small></li>)}</ul></Panel></div>;
 }
 
 function Orders({ role }: { role: StaffRole }) {
@@ -345,7 +354,7 @@ function OrderDetail({ id, role, revision, refresh }: { id: string; role: StaffR
           <option value="">Select a rider</option>
           {riders.data?.items.map((rider) => <option key={rider.id} value={rider.id}>{rider.name}</option>)}
         </select></label>
-        <button disabled={!riderId || change.busy} onClick={() => { void action('assignment', { riderId }, 'Rider assigned.'); }}>
+        <button disabled={!riderId || change.busy} onClick={() => { const reason = window.prompt('Reason for assigning or reassigning this rider?'); if (reason?.trim()) void action('assignment', { riderId, reason }, 'Rider assigned.'); }}>
           Assign rider
         </button>
         <Loading {...riders} />
@@ -360,11 +369,12 @@ function OrderDetail({ id, role, revision, refresh }: { id: string; role: StaffR
           if (window.confirm('Cancel this order and release its reserved stock?')) void action('cancel', {}, 'Order cancelled.');
         }}>Cancel order</button>}
         {role === 'admin' && order.status === 'delivery_failed' && <>
-          <button disabled={change.busy} onClick={() => { void action('retry-delivery', {}, 'Delivery reopened.'); }}>Retry delivery</button>
+          <button disabled={change.busy} onClick={() => { const reason = window.prompt('Reason for retrying this delivery?'); if (reason?.trim()) void action('retry-delivery', { reason }, 'Delivery reopened.'); }}>Retry delivery</button>
           <button className="secondary" disabled={change.busy} onClick={() => {
             if (!window.confirm('Have the items been physically returned?')) return;
             const restock = window.confirm('Are the returned items suitable for resale?');
-            void action('confirm-return', { restock }, 'Return confirmed.');
+            const reason = window.prompt('Reason for confirming this return?');
+            if (reason?.trim()) void action('confirm-return', { restock, reason }, 'Return confirmed.');
           }}>Confirm return</button>
         </>}
       </div>

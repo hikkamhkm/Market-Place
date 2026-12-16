@@ -112,9 +112,9 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
 
   router.post('/orders/:id/assignment', signedIn, async (req, res) => {
     const id = uuid.parse(req.params.id);
-    const { riderId } = z.strictObject({ riderId: uuid }).parse(req.body);
+    const { riderId, reason } = z.strictObject({ riderId: uuid, reason: z.string().trim().min(1).max(500) }).parse(req.body);
     const actor = currentActor(res);
-    await performAction(db, actor, id, idempotencyKey.parse(req.get('Idempotency-Key')), { name: 'assign', riderId });
+    await performAction(db, actor, id, idempotencyKey.parse(req.get('Idempotency-Key')), { name: 'assign', riderId, reason });
     res.json({ order: await details(db, actor, id) });
   });
 
@@ -127,8 +127,11 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
       const { cashCollected } = z.strictObject({ cashCollected: z.literal(true) }).parse(req.body);
       await performAction(db, actor, id, key, { name, cashCollected });
     } else if (name === 'confirm-return') {
-      const { restock } = z.strictObject({ restock: z.boolean() }).parse(req.body);
-      await performAction(db, actor, id, key, { name, restock });
+      const { restock, reason } = z.strictObject({ restock: z.boolean(), reason: z.string().trim().min(1).max(500) }).parse(req.body);
+      await performAction(db, actor, id, key, { name, restock, reason });
+    } else if (name === 'retry-delivery') {
+      const { reason } = z.strictObject({ reason: z.string().trim().min(1).max(500) }).parse(req.body);
+      await performAction(db, actor, id, key, { name, reason });
     } else {
       emptyBody.parse(req.body);
       await performAction(db, actor, id, key, { name });

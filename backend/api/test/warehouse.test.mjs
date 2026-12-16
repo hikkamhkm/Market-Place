@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { orderFixture } from './order-fixtures.mjs';
+import { cashReport } from '../../database/cash-report.mjs';
 
 test('warehouse journey reserves once, packs, dispatches, handles pickup, and records cash delivery', async (t) => {
   const { db, request, customer, otherCustomer, admin, rider, otherRider, stockRow, quote, place, action } =
@@ -18,7 +19,7 @@ test('warehouse journey reserves once, packs, dispatches, handles pickup, and re
   assert.equal((await request(`/orders/${id}`, { token: otherCustomer.token })).status, 404);
   assert.equal((await action(id, 'mark-ready', admin)).status, 409);
   assert.equal((await action(id, 'start-packing', admin)).data.order.status, 'packing');
-  assert.equal((await action(id, 'assignment', admin, { riderId: rider.id })).data.order.rider.id, rider.id);
+  assert.equal((await action(id, 'assignment', admin, { riderId: rider.id, reason: 'Initial dispatch' })).data.order.rider.id, rider.id);
   assert.equal((await action(id, 'mark-ready', admin)).data.order.status, 'ready');
 
   assert.equal((await request('/rider/assignments', { token: rider.token })).data.items.some((item) => item.id === id), true);
@@ -37,6 +38,14 @@ test('warehouse journey reserves once, packs, dispatches, handles pickup, and re
   assert.equal(tracking.data.order.status, 'delivered');
   assert.equal(tracking.data.order.items[0].priceMinor, 21000);
   assert.equal((await db('order_events').where({ order_id: id, action: 'pickup' })).length, 1);
+  const event = await db('order_events').where({ order_id: id, action: 'deliver' }).first('created_at');
+  const end = new Date(event.created_at.getTime() + 1);
+  const [collection] = await cashReport(db, event.created_at, end);
+  assert.equal(collection.orderId, id);
+  assert.equal(collection.riderId, rider.id);
+  assert.equal(collection.locationKind, 'warehouse');
+  assert.equal(collection.collectedMinor, String(totalMinor));
+  assert.deepEqual(await cashReport(db, new Date(event.created_at.getTime() - 1), event.created_at), []);
 });
 
 test('concurrent customers cannot oversell and cancellation releases the reservation once', async (t) => {
@@ -65,11 +74,11 @@ test('warehouse checkout rejects a stale price and failed delivery restocks only
   assert.equal(created.status, 201);
   const id = created.data.order.id;
   for (const [name, actor, body] of [
-    ['assignment', admin, { riderId: rider.id }], ['start-packing', admin], ['mark-ready', admin],
+    ['assignment', admin, { riderId: rider.id, reason: 'Dispatch approved' }], ['start-packing', admin], ['mark-ready', admin],
     ['pickup', rider], ['fail-delivery', rider],
   ]) assert.equal((await action(id, name, actor, body)).status, 200);
   assert.equal((await stockRow()).on_hand, 0);
-  assert.equal((await action(id, 'confirm-return', rider, { restock: true })).status, 403);
-  assert.equal((await action(id, 'confirm-return', admin, { restock: true })).data.order.status, 'returned');
+  assert.equal((await action(id, 'confirm-return', rider, { restock: true, reason: 'Not an admin' })).status, 403);
+  assert.equal((await action(id, 'confirm-return', admin, { restock: true, reason: 'Items inspected' })).data.order.status, 'returned');
   assert.equal((await stockRow()).on_hand, 1);
 });
