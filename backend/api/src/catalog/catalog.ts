@@ -4,6 +4,7 @@ import type { Knex } from 'knex';
 import { z } from 'zod';
 import { HttpError } from '../http.js';
 import { currentActor, requireRole, type Actor } from '../identity/identity.js';
+import { recordAdminAudit } from '../admin/controls.js';
 
 export interface LocationRow {
   id: string;
@@ -301,6 +302,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       }
       await tx('shop_applications').where({ user_id: id })
         .update({ status: decision, reviewed_by: actor.id, reviewed_at: new Date() });
+      await recordAdminAudit(tx, actor.id, { action: `vendor_application_${decision}`, entityType: 'vendor', entityId: id, details: { decision } });
     });
     res.status(204).end();
   });
@@ -317,6 +319,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       await tx('locations').insert(row);
       await tx('location_memberships').insert({ location_id: row.id, user_id: manager.id });
       await tx('users').where({ id: manager.id }).update({ vendor_status: 'approved' });
+      await recordAdminAudit(tx, currentActor(res).id, { action: 'shop_created', entityType: 'shop', entityId: row.id, details: { managerId: manager.id } });
       return row;
     });
     res.status(201).json({ location: publicLocation(location) });
@@ -327,6 +330,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     const input = categoryInput.parse(req.body);
     const category = { id: randomUUID(), parent_id: input.parentId ?? null, name: input.name, slug: input.slug, active: true };
     try { await db('categories').insert(category); } catch (error) { if ((error as { code?: string }).code === 'ER_DUP_ENTRY') throw new HttpError(409, 'CATEGORY_EXISTS', 'Category slug already exists.'); throw error; }
+    await recordAdminAudit(db, currentActor(res).id, { action: 'category_created', entityType: 'category', entityId: category.id });
     res.status(201).json({ category: { id: category.id, parentId: category.parent_id, name: category.name, slug: category.slug, active: true } });
   });
 
@@ -336,6 +340,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     const id = uuid.parse(req.params.id);
     const changed = await db('categories').where({ id }).update({ ...(input.name !== undefined && { name: input.name }), ...(input.slug !== undefined && { slug: input.slug }), ...(input.parentId !== undefined && { parent_id: input.parentId }), ...(req.body.active !== undefined && { active: z.boolean().parse(req.body.active) }) });
     if (!changed && !(await db('categories').where({ id }).first())) throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Category not found.');
+    await recordAdminAudit(db, currentActor(res).id, { action: 'category_updated', entityType: 'category', entityId: id, details: input });
     res.status(204).end();
   });
 
@@ -347,6 +352,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     if (!changed && !(await db<LocationRow>('locations').where(key).first())) {
       throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Shop not found.');
     }
+    await recordAdminAudit(db, currentActor(res).id, { action: active ? 'shop_activated' : 'shop_deactivated', entityType: 'shop', entityId: key.id });
     res.status(204).end();
   });
 
@@ -363,6 +369,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       await tx('users').where({ id: member.user_id, role: 'shop' }).update({ active: false, vendor_status: 'suspended', vendor_status_reason: reason, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
       await tx('locations').where({ id: locationId }).update({ active: false });
       await tx('sessions').where({ user_id: member.user_id }).delete();
+      await recordAdminAudit(tx, actor.id, { action: 'vendor_suspended', entityType: 'vendor', entityId: member.user_id, reason, details: { locationId } });
     });
     res.status(204).end();
   });
@@ -378,6 +385,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       if (!member) throw new HttpError(409, 'SHOP_OWNER_MISSING', 'Shop owner not found.');
       await tx('users').where({ id: member.user_id, role: 'shop' }).update({ active: true, vendor_status: 'approved', vendor_status_reason: null, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
       await tx('locations').where({ id: locationId }).update({ active: true });
+      await recordAdminAudit(tx, actor.id, { action: 'vendor_reactivated', entityType: 'vendor', entityId: member.user_id, details: { locationId } });
     });
     res.status(204).end();
   });
@@ -402,6 +410,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
       }
       throw error;
     }
+    await recordAdminAudit(db, currentActor(res).id, { action: 'delivery_area_created', entityType: 'delivery_area', entityId: row.id });
     res.status(201).json({ area: areaView(row) });
   });
 
@@ -417,6 +426,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     if (!changed && !(await db<AreaRow>('delivery_areas').where(key).first())) {
       throw new HttpError(404, 'AREA_NOT_FOUND', 'Delivery area not found.');
     }
+    await recordAdminAudit(db, currentActor(res).id, { action: 'delivery_area_updated', entityType: 'delivery_area', entityId: key.id, details: values });
     res.status(204).end();
   });
 
