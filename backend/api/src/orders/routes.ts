@@ -6,7 +6,7 @@ import { pageResult, pagination, uuid, type LocationRow } from '../catalog/catal
 import { currentActor, requireRole, type Actor } from '../identity/identity.js';
 import { checkoutQuote, placeOrder } from './checkout.js';
 import { missingOrder, performAction } from './fulfillment.js';
-import { checkoutInput, idempotencyKey, quoteInput, type EventRow, type ItemRow, type OrderRow } from './model.js';
+import { checkoutInput, idempotencyKey, quoteInput, type DeliveryAttemptRow, type EventRow, type ItemRow, type OrderRow } from './model.js';
 
 const orderQuery = pagination.extend({ status: z.enum(orderStatuses).optional(), locationId: uuid.optional() });
 const emptyBody = z.strictObject({}).default({});
@@ -53,6 +53,7 @@ async function details(db: Knex, actor: Actor, id: string) {
   if (!order) missingOrder();
   const rows = await db<ItemRow>('order_items').where({ order_id: id }).orderBy('name').orderBy('product_id');
   const history = await db<EventRow>('order_events').where({ order_id: id }).orderBy('sequence').limit(250);
+  const attempts = await db<DeliveryAttemptRow>('delivery_attempts').where({ order_id: id }).orderBy('attempt_number');
   const showContact = actor.role === 'customer' || actor.role === 'admin'
     || (actor.role === 'rider' && !['delivered', 'cancelled', 'returned'].includes(order.status));
   return {
@@ -62,6 +63,7 @@ async function details(db: Knex, actor: Actor, id: string) {
       productId: item.product_id, name: item.name, unit: item.unit, quantity: item.quantity, priceMinor: item.price_minor,
     })),
     history: history.map((event) => ({ action: event.action, status: event.status, at: event.created_at })),
+    deliveryAttempts: attempts.map((attempt) => ({ attemptNumber: attempt.attempt_number, outcome: attempt.outcome, recipientName: attempt.recipient_name, notes: attempt.notes, failureReason: attempt.failure_reason, photoUrl: attempt.photo_url, signatureUrl: attempt.signature_url, latitude: attempt.latitude, longitude: attempt.longitude, at: attempt.created_at })),
   };
 }
 
@@ -89,7 +91,7 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
     if (locationId) query.where('orders.location_id', locationId);
     if (activeAssignments) {
       requireRole(actor, 'rider');
-      query.whereIn('orders.status', ['placed', 'packing', 'ready', 'picked_up', 'delivery_failed']);
+      query.whereIn('orders.status', ['placed', 'packing', 'ready', 'picked_up', 'out_for_delivery', 'delivery_failed']);
     }
     const rows = await query.orderBy('orders.created_at', 'desc').orderBy('orders.id', 'desc')
       .limit(limit + 1).offset((page - 1) * limit);
@@ -124,8 +126,11 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
     const key = idempotencyKey.parse(req.get('Idempotency-Key'));
     const actor = currentActor(res);
     if (name === 'deliver') {
-      const { cashCollected } = z.strictObject({ cashCollected: z.literal(true) }).parse(req.body);
-      await performAction(db, actor, id, key, { name, cashCollected });
+      const proof = z.strictObject({ cashCollected: z.literal(true), recipientName: z.string().trim().min(1).max(160), notes: z.string().trim().max(1000).optional(), photoUrl: z.string().url().max(500).optional(), signatureUrl: z.string().url().max(500).optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), deliveredItems: z.array(z.strictObject({ productId: uuid, deliveredQuantity: z.number().int().min(0), returnedQuantity: z.number().int().min(0), reason: z.string().trim().max(500).optional() })).max(100).optional(), issueAttachments: z.array(z.strictObject({ url: z.string().url().max(500), type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+      await performAction(db, actor, id, key, { name, ...proof });
+    } else if (name === 'fail-delivery') {
+      const proof = z.strictObject({ reason: z.string().trim().min(1).max(500), notes: z.string().trim().max(1000).optional(), photoUrl: z.string().url().max(500).optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), issueAttachments: z.array(z.strictObject({ url: z.string().url().max(500), type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+      await performAction(db, actor, id, key, { name, ...proof });
     } else if (name === 'confirm-return') {
       const { restock, reason } = z.strictObject({ restock: z.boolean(), reason: z.string().trim().min(1).max(500) }).parse(req.body);
       await performAction(db, actor, id, key, { name, restock, reason });

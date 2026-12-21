@@ -53,6 +53,7 @@ export interface EventRow {
   restocked?: boolean;
   created_at: Date;
 }
+export interface DeliveryAttemptRow { id: string; order_id: string; rider_id: string; attempt_number: number; outcome: 'delivered' | 'failed'; recipient_name: string | null; notes: string | null; failure_reason: string | null; photo_url: string | null; signature_url: string | null; latitude: number | null; longitude: number | null; created_at: Date; }
 
 const cartItems = z.array(z.strictObject({ productId: uuid, quantity: z.number().int().min(1).max(99) }))
   .min(1).max(20)
@@ -72,9 +73,9 @@ export const transitions = {
   'start-packing': { from: ['placed'], to: 'packing' },
   'mark-ready': { from: ['packing'], to: 'ready' },
   pickup: { from: ['ready'], to: 'picked_up' },
-  deliver: { from: ['picked_up'], to: 'delivered' },
-  'fail-delivery': { from: ['picked_up'], to: 'delivery_failed' },
-  'retry-delivery': { from: ['delivery_failed'], to: 'picked_up' },
+  deliver: { from: ['picked_up', 'out_for_delivery'], to: 'delivered' },
+  'fail-delivery': { from: ['picked_up', 'out_for_delivery'], to: 'delivery_failed' },
+  'retry-delivery': { from: ['delivery_failed'], to: 'out_for_delivery' },
   'confirm-return': { from: ['delivery_failed'], to: 'returned' },
   cancel: { from: ['placed', 'packing', 'ready'], to: 'cancelled' },
 } satisfies Record<OrderAction, { from: OrderStatus[]; to: OrderStatus }>;

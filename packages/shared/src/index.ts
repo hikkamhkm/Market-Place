@@ -2,7 +2,7 @@ export const roles = ['customer', 'shop', 'rider', 'admin'] as const;
 export type Role = (typeof roles)[number];
 
 export const orderStatuses = [
-  'placed', 'packing', 'ready', 'picked_up', 'delivered',
+  'placed', 'packing', 'ready', 'picked_up', 'out_for_delivery', 'delivered',
   'cancelled', 'delivery_failed', 'returned',
 ] as const;
 export type OrderStatus = (typeof orderStatuses)[number];

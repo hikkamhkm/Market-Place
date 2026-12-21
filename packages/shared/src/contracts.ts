@@ -97,6 +97,7 @@ export const statusLabels: Record<OrderStatus, string> = {
   packing: 'Packing',
   ready: 'Ready for pickup',
   picked_up: 'Picked up',
+  out_for_delivery: 'Out for delivery',
   delivered: 'Delivered',
   cancelled: 'Cancelled',
   delivery_failed: 'Delivery attempt failed',

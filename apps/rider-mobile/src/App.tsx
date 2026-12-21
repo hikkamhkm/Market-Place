@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AppState, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { AppState, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { formatLkr, type Order, type OrderSummary, type Page } from '@grocery/shared';
 import {
-  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, Row, Shell, SignIn, Status,
+  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, radius, Row, Shell, SignIn, Status,
   TextLine, useAction, useRemote, useSession,
 } from '@grocery/mobile-ui';
 
@@ -20,7 +20,7 @@ export function App() {
   const account = useAction();
   return <Shell maxWidth={1050}>
     <View style={styles.banner}>
-      <Text style={styles.bannerKicker}>Grocery Marketplace</Text>
+      <Text style={styles.bannerKicker}>Eastern Fresh</Text>
       <Text accessibilityRole="header" style={styles.bannerTitle}>Rider deliveries</Text>
       {auth.session
         ? <View style={styles.account}>
@@ -57,24 +57,29 @@ function Assignments({ auth }: { auth: RiderSession }) {
   const queue = useRemote<Page<OrderSummary>>(auth.api, `/rider/assignments?page=${page}`, revision);
   const assignment = selected ? <Assignment key={selected} auth={auth} id={selected} revision={revision} refresh={refresh} /> : null;
   return <View style={[styles.workArea, wide && styles.workAreaWide]}>
-    {!wide && assignment}
-    <View style={[styles.queue, wide && styles.queueWide]}>
-      <Row><Text accessibilityRole="header" style={styles.sectionTitle}>Active assignments</Text>
+    {!wide && assignment && <View style={styles.queue}>
+      <Button label="Back to assignments" secondary onPress={() => setSelected('')} />
+      {assignment}
+    </View>}
+    {(wide || !assignment) && <View style={[styles.queue, wide && styles.queueWide]}>
+      <Row><Text accessibilityRole="header" style={styles.sectionTitle}>My assignments</Text>
         <Button label="Refresh assignments" secondary onPress={refresh} /></Row>
       <Feedback {...queue} refresh={refresh} />
       {queue.data?.items.length === 0 && <Card><TextLine muted>No active assignments.</TextLine></Card>}
-      {queue.data?.items.map((item) => <Card key={item.id}>
+      {!!queue.data?.items.length && <Card>
+      {queue.data.items.map((item) => <View key={item.id} style={styles.queueRow}>
         <View style={styles.assignmentMeta}>
           <TextLine muted>#{item.id.slice(0, 8)}</TextLine><Status status={item.status} />
         </View>
         <Label>{item.location.name}</Label>
         <TextLine muted>Delivery area · {item.deliveryArea}</TextLine>
-        <TextLine>Cash to collect · {formatLkr(item.totalMinor)}</TextLine>
+        <View style={styles.cashLine}><TextLine muted>Cash to collect</TextLine><Label>{formatLkr(item.totalMinor)}</Label></View>
         <Button label={`Open assignment #${item.id.slice(0, 8)}`} secondary selected={selected === item.id}
           onPress={() => setSelected(item.id)} />
-      </Card>)}
+      </View>)}
+      </Card>}
       <Pager data={queue.data} page={page} move={setPage} />
-    </View>
+    </View>}
     {wide && assignment && <View style={styles.detailWide}>{assignment}</View>}
   </View>;
 }
@@ -83,6 +88,8 @@ function Assignment({ auth, id, revision, refresh }: {
   auth: RiderSession; id: string; revision: number; refresh: () => void;
 }) {
   const [selected, setSelected] = useState<DeliveryAction>();
+  const [recipientName, setRecipientName] = useState('');
+  const [deliveryNotes, setDeliveryNotes] = useState('');
   const [notice, setNotice] = useState('');
   const update = useAction();
   const details = useRemote<{ order: Order }>(auth.api, `/orders/${id}`, revision);
@@ -93,7 +100,7 @@ function Assignment({ auth, id, revision, refresh }: {
     const user = auth.session?.user;
     if (!user) return;
     void update.run(async () => {
-      const body = action === 'deliver' ? { cashCollected: true } : {};
+      const body = action === 'deliver' ? { cashCollected: true, recipientName: recipientName.trim(), ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }) } : { reason: 'Recipient unavailable', ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }) };
       await idempotent(auth.api, 'delivery', user.id, `/orders/${id}/${action}`, body);
       setNotice(action === 'pickup' ? 'Pickup recorded.' : action === 'deliver' ? 'Delivery and cash collection recorded.' : 'Failed delivery attempt recorded.');
       setSelected(undefined);
@@ -105,11 +112,13 @@ function Assignment({ auth, id, revision, refresh }: {
     <Text accessibilityRole="header" style={styles.sectionTitle}>Assignment #{id.slice(0, 8)}</Text>
     <Feedback {...details} refresh={refresh} />
     {order && <>
-      <OrderInfo order={order} contact />
+      <OrderInfo order={order} contact showCash />
       {mayConfirm && selected ? <>
         <TextLine>{confirmation[selected].prompt}</TextLine>
+        {selected === 'deliver' && <TextInput accessibilityLabel="Recipient name" placeholder="Recipient name" value={recipientName} onChangeText={setRecipientName} style={styles.input} />}
+        <TextInput accessibilityLabel="Delivery notes" placeholder="Notes (optional)" value={deliveryNotes} onChangeText={setDeliveryNotes} style={styles.input} />
         <Row>
-          <Button label={confirmation[selected].button} disabled={update.busy} onPress={() => confirm(selected)} />
+          <Button label={confirmation[selected].button} disabled={update.busy || (selected === 'deliver' && !recipientName.trim())} onPress={() => confirm(selected)} />
           <Button label="Go back" secondary disabled={update.busy} onPress={() => { setSelected(undefined); update.clear(); }} />
         </Row>
       </> : order.status === 'ready'
@@ -126,16 +135,19 @@ function Assignment({ auth, id, revision, refresh }: {
 }
 
 const styles = StyleSheet.create({
-  banner: { padding: 25, borderRadius: 24, gap: 6, backgroundColor: '#203d2d' },
-  bannerKicker: { color: '#dce9ba', fontWeight: '800', fontSize: 11, letterSpacing: 1.5, textTransform: 'uppercase' },
-  bannerTitle: { color: '#f9f9ec', fontSize: 38, fontWeight: '800', letterSpacing: -1.7 },
-  bannerText: { color: '#e0e9d8', fontSize: 15, lineHeight: 22 },
+  banner: { padding: 20, borderRadius: radius.panel, gap: 6, backgroundColor: palette.green },
+  bannerKicker: { color: palette.pale, fontWeight: '700', fontSize: 13 },
+  bannerTitle: { color: palette.white, fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
+  bannerText: { color: palette.white, fontSize: 15, lineHeight: 22 },
   account: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingTop: 8 },
   login: { width: '100%', maxWidth: 930, alignSelf: 'center' },
   workArea: { gap: 15 },
   workAreaWide: { flexDirection: 'row', alignItems: 'flex-start' },
   queue: { gap: 12, minWidth: 0 },
   queueWide: { flex: 1 },
+  queueRow: { borderTopWidth: 1, borderColor: palette.border, paddingTop: 12, gap: 6 },
+  cashLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: radius.field, padding: 10, backgroundColor: palette.white, minHeight: 42 },
   detailWide: { width: '53%' },
   sectionTitle: { color: palette.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.45 },
   assignmentMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

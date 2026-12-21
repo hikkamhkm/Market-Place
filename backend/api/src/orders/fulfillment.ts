@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { OrderAction, OrderStatus } from '@grocery/shared';
 import type { Knex } from 'knex';
 import { managesLocation, type InventoryRow, type LocationRow } from '../catalog/catalog.js';
@@ -7,10 +8,13 @@ import { retryDeadlock } from './checkout.js';
 import { fingerprint, transitions, type AssignmentRow, type EventRow, type ItemRow, type OrderRow } from './model.js';
 import { recordAdminAudit } from '../admin/controls.js';
 
+type DeliveryItem = { productId: string; deliveredQuantity: number; returnedQuantity: number; reason?: string };
+type DeliveryProof = { recipientName?: string; notes?: string; photoUrl?: string; signatureUrl?: string; latitude?: number; longitude?: number; deliveredItems?: DeliveryItem[]; issueAttachments?: { url: string; type?: 'photo' | 'document' | 'other' }[] };
 type Action = { name: 'assign'; riderId: string; reason: string }
-  | { name: 'deliver'; cashCollected: true }
+  | ({ name: 'deliver'; cashCollected: true } & DeliveryProof)
+  | ({ name: 'fail-delivery'; reason: string } & DeliveryProof)
   | { name: 'confirm-return'; restock: boolean; reason: string }
-  | { name: Exclude<OrderAction, 'deliver' | 'confirm-return' | 'retry-delivery'>; reason?: string }
+  | { name: Exclude<OrderAction, 'deliver' | 'confirm-return' | 'retry-delivery' | 'fail-delivery'>; reason?: string }
   | { name: 'retry-delivery'; reason: string };
 
 const dispatchableStatuses: OrderStatus[] = ['placed', 'packing', 'ready', 'delivery_failed'];
@@ -97,6 +101,13 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       }
       await changeStock(tx, id, action);
       status = transition.to;
+    }
+    if ((action.name === 'deliver' || action.name === 'fail-delivery')) {
+      const attempt = await tx('delivery_attempts').where({ order_id: id }).count<{ count: number | string }[]>({ count: '*' }).first();
+      const attemptId = crypto.randomUUID();
+      await tx('delivery_attempts').insert({ id: attemptId, order_id: id, rider_id: actor.id, attempt_number: Number(attempt?.count ?? 0) + 1, outcome: action.name === 'deliver' ? 'delivered' : 'failed', recipient_name: action.recipientName ?? null, notes: action.notes ?? null, failure_reason: action.name === 'fail-delivery' ? action.reason : null, photo_url: action.photoUrl ?? null, signature_url: action.signatureUrl ?? null, latitude: action.latitude ?? null, longitude: action.longitude ?? null });
+      for (const item of action.deliveredItems ?? []) await tx('delivery_attempt_items').insert({ id: crypto.randomUUID(), attempt_id: attemptId, product_id: item.productId, ordered_quantity: 0, delivered_quantity: item.deliveredQuantity, returned_quantity: item.returnedQuantity, reason: item.reason ?? null });
+      for (const item of action.issueAttachments ?? []) await tx('delivery_issue_attachments').insert({ id: crypto.randomUUID(), attempt_id: attemptId, url: item.url, attachment_type: item.type ?? 'photo' });
     }
     const cashStatus = status === 'delivered' ? 'collected'
       : status === 'cancelled' || status === 'returned' ? 'void' : order.cash_status;
