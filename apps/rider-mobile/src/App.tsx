@@ -90,6 +90,10 @@ function Assignment({ auth, id, revision, refresh }: {
   const [selected, setSelected] = useState<DeliveryAction>();
   const [recipientName, setRecipientName] = useState('');
   const [deliveryNotes, setDeliveryNotes] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [signatureUrl, setSignatureUrl] = useState('');
+  const [latitude, setLatitude] = useState('');
+  const [longitude, setLongitude] = useState('');
   const [notice, setNotice] = useState('');
   const update = useAction();
   const details = useRemote<{ order: Order }>(auth.api, `/orders/${id}`, revision);
@@ -100,7 +104,8 @@ function Assignment({ auth, id, revision, refresh }: {
     const user = auth.session?.user;
     if (!user) return;
     void update.run(async () => {
-      const body = action === 'deliver' ? { cashCollected: true, recipientName: recipientName.trim(), ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }) } : { reason: 'Recipient unavailable', ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }) };
+      const proof = { ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }), ...(photoUrl.trim() && { photoUrl: photoUrl.trim() }), ...(signatureUrl.trim() && { signatureUrl: signatureUrl.trim() }), ...(latitude.trim() && { latitude: Number(latitude) }), ...(longitude.trim() && { longitude: Number(longitude) }) };
+      const body = action === 'deliver' ? { cashCollected: true, recipientName: recipientName.trim(), ...proof } : { reason: 'Recipient unavailable', ...proof };
       await idempotent(auth.api, 'delivery', user.id, `/orders/${id}/${action}`, body);
       setNotice(action === 'pickup' ? 'Pickup recorded.' : action === 'deliver' ? 'Delivery and cash collection recorded.' : 'Failed delivery attempt recorded.');
       setSelected(undefined);
@@ -117,6 +122,9 @@ function Assignment({ auth, id, revision, refresh }: {
         <TextLine>{confirmation[selected].prompt}</TextLine>
         {selected === 'deliver' && <TextInput accessibilityLabel="Recipient name" placeholder="Recipient name" value={recipientName} onChangeText={setRecipientName} style={styles.input} />}
         <TextInput accessibilityLabel="Delivery notes" placeholder="Notes (optional)" value={deliveryNotes} onChangeText={setDeliveryNotes} style={styles.input} />
+        <TextInput accessibilityLabel="Photo proof URL" placeholder="Photo proof URL (optional)" value={photoUrl} onChangeText={setPhotoUrl} style={styles.input} autoCapitalize="none" />
+        {selected === 'deliver' && <TextInput accessibilityLabel="Signature proof URL" placeholder="Signature proof URL (optional)" value={signatureUrl} onChangeText={setSignatureUrl} style={styles.input} autoCapitalize="none" />}
+        <Row><TextInput accessibilityLabel="Latitude" placeholder="Latitude" value={latitude} onChangeText={setLatitude} style={styles.input} keyboardType="decimal-pad" /><TextInput accessibilityLabel="Longitude" placeholder="Longitude" value={longitude} onChangeText={setLongitude} style={styles.input} keyboardType="decimal-pad" /></Row>
         <Row>
           <Button label={confirmation[selected].button} disabled={update.busy || (selected === 'deliver' && !recipientName.trim())} onPress={() => confirm(selected)} />
           <Button label="Go back" secondary disabled={update.busy} onPress={() => { setSelected(undefined); update.clear(); }} />

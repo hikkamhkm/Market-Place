@@ -106,7 +106,12 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       const attempt = await tx('delivery_attempts').where({ order_id: id }).count<{ count: number | string }[]>({ count: '*' }).first();
       const attemptId = crypto.randomUUID();
       await tx('delivery_attempts').insert({ id: attemptId, order_id: id, rider_id: actor.id, attempt_number: Number(attempt?.count ?? 0) + 1, outcome: action.name === 'deliver' ? 'delivered' : 'failed', recipient_name: action.recipientName ?? null, notes: action.notes ?? null, failure_reason: action.name === 'fail-delivery' ? action.reason : null, photo_url: action.photoUrl ?? null, signature_url: action.signatureUrl ?? null, latitude: action.latitude ?? null, longitude: action.longitude ?? null });
-      for (const item of action.deliveredItems ?? []) await tx('delivery_attempt_items').insert({ id: crypto.randomUUID(), attempt_id: attemptId, product_id: item.productId, ordered_quantity: 0, delivered_quantity: item.deliveredQuantity, returned_quantity: item.returnedQuantity, reason: item.reason ?? null });
+      const lines = await tx<ItemRow>('order_items').where({ order_id: id });
+      for (const item of action.deliveredItems ?? []) {
+        const line = lines.find((entry) => entry.product_id === item.productId);
+        if (!line || item.deliveredQuantity + item.returnedQuantity > line.quantity) throw new HttpError(422, 'INVALID_DELIVERY_QUANTITY', 'Delivered and returned quantities cannot exceed the ordered quantity.');
+        await tx('delivery_attempt_items').insert({ id: crypto.randomUUID(), attempt_id: attemptId, product_id: item.productId, ordered_quantity: line.quantity, delivered_quantity: item.deliveredQuantity, returned_quantity: item.returnedQuantity, reason: item.reason ?? null });
+      }
       for (const item of action.issueAttachments ?? []) await tx('delivery_issue_attachments').insert({ id: crypto.randomUUID(), attempt_id: attemptId, url: item.url, attachment_type: item.type ?? 'photo' });
     }
     const cashStatus = status === 'delivered' ? 'collected'

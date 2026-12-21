@@ -72,7 +72,7 @@ export type CheckoutInput = z.infer<typeof checkoutInput>;
 export const transitions = {
   'start-packing': { from: ['placed'], to: 'packing' },
   'mark-ready': { from: ['packing'], to: 'ready' },
-  pickup: { from: ['ready'], to: 'picked_up' },
+  pickup: { from: ['ready'], to: 'out_for_delivery' },
   deliver: { from: ['picked_up', 'out_for_delivery'], to: 'delivered' },
   'fail-delivery': { from: ['picked_up', 'out_for_delivery'], to: 'delivery_failed' },
   'retry-delivery': { from: ['delivery_failed'], to: 'out_for_delivery' },

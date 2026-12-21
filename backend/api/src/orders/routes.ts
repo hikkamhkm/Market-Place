@@ -63,7 +63,7 @@ async function details(db: Knex, actor: Actor, id: string) {
       productId: item.product_id, name: item.name, unit: item.unit, quantity: item.quantity, priceMinor: item.price_minor,
     })),
     history: history.map((event) => ({ action: event.action, status: event.status, at: event.created_at })),
-    deliveryAttempts: attempts.map((attempt) => ({ attemptNumber: attempt.attempt_number, outcome: attempt.outcome, recipientName: attempt.recipient_name, notes: attempt.notes, failureReason: attempt.failure_reason, photoUrl: attempt.photo_url, signatureUrl: attempt.signature_url, latitude: attempt.latitude, longitude: attempt.longitude, at: attempt.created_at })),
+    deliveryAttempts: await Promise.all(attempts.map(async (attempt) => ({ attemptNumber: attempt.attempt_number, outcome: attempt.outcome, recipientName: attempt.recipient_name, notes: attempt.notes, failureReason: attempt.failure_reason, photoUrl: attempt.photo_url, signatureUrl: attempt.signature_url, latitude: attempt.latitude, longitude: attempt.longitude, attachments: await db('delivery_issue_attachments').where({ attempt_id: attempt.id }).select('url', 'attachment_type'), at: attempt.created_at }))),
   };
 }
 
