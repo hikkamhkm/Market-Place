@@ -94,17 +94,21 @@ function Assignment({ auth, id, revision, refresh }: {
   const [signatureUrl, setSignatureUrl] = useState('');
   const [latitude, setLatitude] = useState('');
   const [longitude, setLongitude] = useState('');
+  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [delivered, setDelivered] = useState<Record<string, string>>({});
+  const [returned, setReturned] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
   const update = useAction();
   const details = useRemote<{ order: Order }>(auth.api, `/orders/${id}`, revision);
   const order = details.data?.order;
-  const mayConfirm = order && selected && (selected === 'pickup' ? order.status === 'ready' : order.status === 'picked_up');
+  const mayConfirm = order && selected && (selected === 'pickup' ? order.status === 'ready' : ['picked_up', 'out_for_delivery'].includes(order.status));
 
   function confirm(action: DeliveryAction) {
     const user = auth.session?.user;
     if (!user) return;
     void update.run(async () => {
-      const proof = { ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }), ...(photoUrl.trim() && { photoUrl: photoUrl.trim() }), ...(signatureUrl.trim() && { signatureUrl: signatureUrl.trim() }), ...(latitude.trim() && { latitude: Number(latitude) }), ...(longitude.trim() && { longitude: Number(longitude) }) };
+      const deliveredItems = order?.items.map((item) => ({ productId: item.productId, deliveredQuantity: Number(delivered[item.productId] ?? item.quantity), returnedQuantity: Number(returned[item.productId] ?? 0) })) ?? [];
+      const proof = { ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }), ...(photoUrl.trim() && { photoUrl: photoUrl.trim() }), ...(signatureUrl.trim() && { signatureUrl: signatureUrl.trim() }), ...(latitude.trim() && { latitude: Number(latitude) }), ...(longitude.trim() && { longitude: Number(longitude) }), ...(action === 'deliver' && { deliveredItems }), ...(attachmentUrl.trim() && { issueAttachments: [{ url: attachmentUrl.trim(), type: 'photo' as const }] }) };
       const body = action === 'deliver' ? { cashCollected: true, recipientName: recipientName.trim(), ...proof } : { reason: 'Recipient unavailable', ...proof };
       await idempotent(auth.api, 'delivery', user.id, `/orders/${id}/${action}`, body);
       setNotice(action === 'pickup' ? 'Pickup recorded.' : action === 'deliver' ? 'Delivery and cash collection recorded.' : 'Failed delivery attempt recorded.');
@@ -124,14 +128,17 @@ function Assignment({ auth, id, revision, refresh }: {
         <TextInput accessibilityLabel="Delivery notes" placeholder="Notes (optional)" value={deliveryNotes} onChangeText={setDeliveryNotes} style={styles.input} />
         <TextInput accessibilityLabel="Photo proof URL" placeholder="Photo proof URL (optional)" value={photoUrl} onChangeText={setPhotoUrl} style={styles.input} autoCapitalize="none" />
         {selected === 'deliver' && <TextInput accessibilityLabel="Signature proof URL" placeholder="Signature proof URL (optional)" value={signatureUrl} onChangeText={setSignatureUrl} style={styles.input} autoCapitalize="none" />}
+        <TextInput accessibilityLabel="Issue attachment URL" placeholder="Issue attachment URL (optional)" value={attachmentUrl} onChangeText={setAttachmentUrl} style={styles.input} autoCapitalize="none" />
         <Row><TextInput accessibilityLabel="Latitude" placeholder="Latitude" value={latitude} onChangeText={setLatitude} style={styles.input} keyboardType="decimal-pad" /><TextInput accessibilityLabel="Longitude" placeholder="Longitude" value={longitude} onChangeText={setLongitude} style={styles.input} keyboardType="decimal-pad" /></Row>
+        {selected === 'deliver' && order.items.map((item) => <Row key={item.productId}><TextLine>{item.name} / {item.quantity}</TextLine><TextInput accessibilityLabel={`${item.name} delivered quantity`} placeholder="Delivered" value={delivered[item.productId] ?? String(item.quantity)} onChangeText={(value) => setDelivered((current) => ({ ...current, [item.productId]: value }))} style={styles.quantityInput} keyboardType="number-pad" /><TextInput accessibilityLabel={`${item.name} returned quantity`} placeholder="Returned" value={returned[item.productId] ?? '0'} onChangeText={(value) => setReturned((current) => ({ ...current, [item.productId]: value }))} style={styles.quantityInput} keyboardType="number-pad" />
+        </Row>)}
         <Row>
           <Button label={confirmation[selected].button} disabled={update.busy || (selected === 'deliver' && !recipientName.trim())} onPress={() => confirm(selected)} />
           <Button label="Go back" secondary disabled={update.busy} onPress={() => { setSelected(undefined); update.clear(); }} />
         </Row>
       </> : order.status === 'ready'
         ? <Button label="Record pickup" onPress={() => setSelected('pickup')} />
-        : order.status === 'picked_up' && <Row>
+        : ['picked_up', 'out_for_delivery'].includes(order.status) && <Row>
           <Button label="Mark delivered" onPress={() => setSelected('deliver')} />
           <Button label="Report failed attempt" secondary onPress={() => setSelected('fail-delivery')} />
         </Row>}
@@ -156,6 +163,7 @@ const styles = StyleSheet.create({
   queueRow: { borderTopWidth: 1, borderColor: palette.border, paddingTop: 12, gap: 6 },
   cashLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   input: { borderWidth: 1, borderColor: palette.border, borderRadius: radius.field, padding: 10, backgroundColor: palette.white, minHeight: 42 },
+  quantityInput: { borderWidth: 1, borderColor: palette.border, borderRadius: radius.field, padding: 8, backgroundColor: palette.white, minHeight: 38, width: 86 },
   detailWide: { width: '53%' },
   sectionTitle: { color: palette.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.45 },
   assignmentMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
