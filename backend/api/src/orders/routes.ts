@@ -1,3 +1,5 @@
+import { HttpError } from '../http.js';
+import { resolveReturn } from './settlement.js';
 import { orderActions, orderStatuses } from '@grocery/shared';
 import { Router, type RequestHandler } from 'express';
 import type { Knex } from 'knex';
@@ -9,6 +11,7 @@ import { missingOrder, performAction } from './fulfillment.js';
 import { checkoutInput, idempotencyKey, quoteInput, type DeliveryAttemptRow, type EventRow, type ItemRow, type OrderRow } from './model.js';
 
 const orderQuery = pagination.extend({ status: z.enum(orderStatuses).optional(), locationId: uuid.optional() });
+const secureUrl = z.url({protocol:/^https$/}).max(500);
 const emptyBody = z.strictObject({}).default({});
 
 interface OrderViewRow extends OrderRow {
@@ -54,6 +57,10 @@ async function details(db: Knex, actor: Actor, id: string) {
   const rows = await db<ItemRow>('order_items').where({ order_id: id }).orderBy('name').orderBy('product_id');
   const history = await db<EventRow>('order_events').where({ order_id: id }).orderBy('sequence').limit(250);
   const attempts = await db<DeliveryAttemptRow>('delivery_attempts').where({ order_id: id }).orderBy('attempt_number');
+  const ids = attempts.map(a=>a.id);
+  const settlement = await db('delivery_settlements').where({order_id:id}).first();
+  const results = await db('delivery_attempt_items').whereIn('attempt_id',ids);
+  const attachments = actor.role === 'admin' ? await db('delivery_issue_attachments').whereIn('attempt_id',ids) : [];
   const showContact = actor.role === 'customer' || actor.role === 'admin'
     || (actor.role === 'rider' && !['delivered', 'cancelled', 'returned'].includes(order.status));
   return {
@@ -63,7 +70,15 @@ async function details(db: Knex, actor: Actor, id: string) {
       productId: item.product_id, name: item.name, unit: item.unit, quantity: item.quantity, priceMinor: item.price_minor,
     })),
     history: history.map((event) => ({ action: event.action, status: event.status, at: event.created_at })),
-    deliveryAttempts: await Promise.all(attempts.map(async (attempt) => ({ attemptNumber: attempt.attempt_number, outcome: attempt.outcome, recipientName: attempt.recipient_name, notes: attempt.notes, failureReason: attempt.failure_reason, photoUrl: attempt.photo_url, signatureUrl: attempt.signature_url, latitude: attempt.latitude, longitude: attempt.longitude, attachments: await db('delivery_issue_attachments').where({ attempt_id: attempt.id }).select('url', 'attachment_type'), at: attempt.created_at }))),
+    settlement: settlement && {collectedMinor:Number(settlement.collected_minor),creditMinor:Number(settlement.credit_minor),
+      resolution:settlement.resolution,replacementId:settlement.replacement_id},
+    deliveryAttempts: attempts.map(a=>({
+      attemptNumber:a.attempt_number,outcome:a.outcome,at:a.created_at,
+      items:results.filter(i=>i.attempt_id===a.id).map(i=>({productId:i.product_id,delivered:i.delivered_quantity,returned:i.returned_quantity})),
+      ...((actor.role==='customer'||actor.role==='admin') && {recipientName:a.recipient_name}),
+      ...(actor.role==='admin' && {notes:a.notes,failureReason:a.failure_reason,photoUrl:a.photo_url,signatureUrl:a.signature_url,
+        latitude:a.latitude,longitude:a.longitude,attachments:attachments.filter(i=>i.attempt_id===a.id).map(i=>i.url)})
+    })),
   };
 }
 
@@ -120,16 +135,30 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
     res.json({ order: await details(db, actor, id) });
   });
 
+  router.post('/orders/:id/settlement',signedIn,async (req,res)=>{
+    const actor = currentActor(res);
+    requireRole(actor,'admin');
+    const input = z.strictObject({resolution:z.enum(['credit','replacement']),restock:z.boolean(),reason:z.string().trim().min(1).max(500)}).parse(req.body);
+    await resolveReturn(db,actor.id,uuid.parse(req.params.id),input);
+    res.sendStatus(204);
+  });
+
   router.post('/orders/:id/:action', signedIn, async (req, res) => {
     const id = uuid.parse(req.params.id);
     const name = z.enum(orderActions).parse(req.params.action);
     const key = idempotencyKey.parse(req.get('Idempotency-Key'));
     const actor = currentActor(res);
     if (name === 'deliver') {
-      const proof = z.strictObject({ cashCollected: z.literal(true), recipientName: z.string().trim().min(1).max(160), notes: z.string().trim().max(1000).optional(), photoUrl: z.string().url().max(500).optional(), signatureUrl: z.string().url().max(500).optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), deliveredItems: z.array(z.strictObject({ productId: uuid, deliveredQuantity: z.number().int().min(0), returnedQuantity: z.number().int().min(0), reason: z.string().trim().max(500).optional() })).max(100).optional(), issueAttachments: z.array(z.strictObject({ url: z.string().url().max(500), type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+      const proof = z.strictObject({ cashCollected: z.literal(true), collectedMinor:z.number().int().nonnegative().optional(), recipientName: z.string().trim().min(1).max(160), notes: z.string().trim().max(1000).optional(), photoUrl: secureUrl.optional(), signatureUrl: secureUrl.optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), deliveredItems: z.array(z.strictObject({ productId: uuid, deliveredQuantity: z.number().int().min(0), returnedQuantity: z.number().int().min(0), reason: z.string().trim().max(500).optional() })).max(100).optional(), issueAttachments: z.array(z.strictObject({ url: secureUrl, type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+      if ((proof.latitude === undefined) !== (proof.longitude === undefined)) {
+        throw new HttpError(400,'GPS_PAIR','Supply both latitude and longitude.');
+      }
       await performAction(db, actor, id, key, { name, ...proof });
     } else if (name === 'fail-delivery') {
-      const proof = z.strictObject({ reason: z.string().trim().min(1).max(500), notes: z.string().trim().max(1000).optional(), photoUrl: z.string().url().max(500).optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), issueAttachments: z.array(z.strictObject({ url: z.string().url().max(500), type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+      const proof = z.strictObject({ reason: z.string().trim().min(1).max(500), notes: z.string().trim().max(1000).optional(), photoUrl: secureUrl.optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), issueAttachments: z.array(z.strictObject({ url: secureUrl, type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+      if ((proof.latitude === undefined) !== (proof.longitude === undefined)) {
+        throw new HttpError(400,'GPS_PAIR','Supply both latitude and longitude.');
+      }
       await performAction(db, actor, id, key, { name, ...proof });
     } else if (name === 'confirm-return') {
       const { restock, reason } = z.strictObject({ restock: z.boolean(), reason: z.string().trim().min(1).max(500) }).parse(req.body);

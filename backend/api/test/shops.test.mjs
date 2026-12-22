@@ -47,7 +47,7 @@ test('shop order is packed only by its shop and drawn only from its inventory', 
   assert.equal((await action(id, 'assignment', admin, { riderId: rider.id, reason: 'Dispatch approved' })).status, 200);
   assert.equal((await request(`/orders/${id}`, { token: rider.token })).data.order.pickupAddress, 'Test pickup');
   assert.equal((await action(id, 'pickup', rider)).status, 200);
-  assert.equal((await action(id, 'deliver', rider, { cashCollected: true })).data.order.status, 'delivered');
+  assert.equal((await action(id, 'deliver', rider, { cashCollected: true, recipientName:'Customer' })).data.order.status, 'delivered');
   assert.equal((await stockRow()).on_hand, 1);
   assert.equal((await db('location_products').where({ location_id: warehouseId, product_id: productId }).first()).on_hand, 8);
 });

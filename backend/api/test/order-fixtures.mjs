@@ -15,6 +15,11 @@ export async function orderFixture(t, kind = 'warehouse', stock = 2, options) {
   await db('locations').insert({ id: locationId, kind, name: `Test ${kind}`, pickup_address: 'Test pickup' });
   cleanup(async () => {
     const orders = db('orders').where({ location_id: locationId }).select('id');
+    const attempts = db('delivery_attempts').whereIn('order_id',orders.clone()).select('id');
+    for (const table of ['delivery_attempt_items','delivery_issue_attachments']) {
+      await db(table).whereIn('attempt_id',attempts.clone()).delete();
+    }
+    await db('delivery_attempts').whereIn('order_id',orders.clone()).delete();
     for (const table of ['order_events', 'delivery_assignments', 'order_items']) {
       await db(table).whereIn('order_id', orders.clone()).delete();
     }

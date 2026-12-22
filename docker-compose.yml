@@ -9,7 +9,7 @@ services:
       MYSQL_PASSWORD: grocery_dev_password
       MYSQL_ROOT_PASSWORD: grocery_root_password
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - marketplace_mysql_data:/var/lib/mysql
     healthcheck:
@@ -31,11 +31,16 @@ services:
       NODE_ENV: development
       HOST: 0.0.0.0
       PORT: 3000
+      SERVE_MOBILE_WEB: "true"
       DATABASE_URL: mysql://grocery_app:grocery_dev_password@mysql:3306/grocery
       MIGRATION_DATABASE_URL: mysql://root:grocery_root_password@mysql:3306/grocery
       DEMO_PASSWORD: change-this-demo-password
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8082:8082"
+      - "127.0.0.1:4173:3000"
+      - "127.0.0.1:4174:3000"
     command: >-
       sh -c "node backend/database/tasks.mjs migrate &&
       node backend/database/tasks.mjs seed &&

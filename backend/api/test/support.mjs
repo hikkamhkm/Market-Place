@@ -55,7 +55,11 @@ export async function fixtureActor({ db, cleanup }, role) {
   const token = randomBytes(32).toString('base64url');
   const tokenHash = createHash('sha256').update(token).digest('hex');
   await db('users').insert({ id, email, name: `Test ${role}`, role, password_hash: 'fixture only' });
-  cleanup(() => db('users').where({ id }).delete());
+  cleanup(async () => {
+    await db('admin_audit_events').where({actor_id:id}).delete();
+    await db('admin_issues').where({reporter_id:id}).orWhere({assigned_to:id}).delete();
+    await db('users').where({ id }).delete();
+  });
   await db('sessions').insert({ token_hash: tokenHash, user_id: id, expires_at: new Date(Date.now() + 300_000) });
   return { id, email, token };
 }

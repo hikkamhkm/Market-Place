@@ -26,13 +26,13 @@ test('warehouse journey reserves once, packs, dispatches, handles pickup, and re
   assert.equal((await request(`/orders/${id}`, { token: otherRider.token })).status, 404);
   assert.equal((await action(id, 'pickup', otherRider)).status, 404);
   const pickupKey = randomUUID();
-  assert.equal((await action(id, 'pickup', rider, {}, pickupKey)).data.order.status, 'picked_up');
+  assert.equal((await action(id, 'pickup', rider, {}, pickupKey)).data.order.status, 'out_for_delivery');
   assert.equal((await action(id, 'pickup', rider, {}, pickupKey)).status, 200);
   assert.equal((await stockRow()).on_hand, 0);
   assert.equal((await stockRow()).reserved, 0);
   assert.equal((await action(id, 'cancel', customer)).status, 409);
   assert.equal((await action(id, 'deliver', rider, { cashCollected: false })).status, 400);
-  assert.equal((await action(id, 'deliver', rider, { cashCollected: true })).data.order.cashStatus, 'collected');
+  assert.equal((await action(id, 'deliver', rider, { cashCollected: true, recipientName:'Customer' })).data.order.cashStatus, 'collected');
   assert.equal((await request(`/orders/${id}`, { token: rider.token })).data.order.contactPhone, undefined);
   const tracking = await request(`/orders/${id}`, { token: customer.token });
   assert.equal(tracking.data.order.status, 'delivered');
@@ -75,7 +75,7 @@ test('warehouse checkout rejects a stale price and failed delivery restocks only
   const id = created.data.order.id;
   for (const [name, actor, body] of [
     ['assignment', admin, { riderId: rider.id, reason: 'Dispatch approved' }], ['start-packing', admin], ['mark-ready', admin],
-    ['pickup', rider], ['fail-delivery', rider],
+    ['pickup', rider], ['fail-delivery', rider, {reason:'Unavailable'}],
   ]) assert.equal((await action(id, name, actor, body)).status, 200);
   assert.equal((await stockRow()).on_hand, 0);
   assert.equal((await action(id, 'confirm-return', rider, { restock: true, reason: 'Not an admin' })).status, 403);

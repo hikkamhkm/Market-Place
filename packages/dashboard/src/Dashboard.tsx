@@ -171,11 +171,16 @@ function Login({ role, onSignIn }: { role: StaffRole; onSignIn: (user: User) => 
 
 export function Dashboard({ role }: { role: StaffRole }) {
   const [user, setUser] = useState<User | null>();
-  const [tab, setTab] = useState<Tab>('orders');
+  const scope = user?.scope ?? 'platform';
+  const [requestedTab, setTab] = useState<Tab>('orders');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
+  const access:Record<string,string[]> = {vendor:['shops'],catalog:['inventory'],delivery:['orders','areas'],audit:['controls'],shop:['orders','inventory']};
+  const permitted = access[role==='shop'?'shop':scope];
+  const allowedTabs = tabs.filter(item=>!permitted || permitted.includes(item.id));
+  const tab = allowedTabs.find(t=>t.id===requestedTab)?.id ?? allowedTabs[0]!.id;
   const pendingApplications = useResource<Page<ShopApplication>>(
-    role === 'admin' && user?.role === 'admin' && tab === 'orders' ? '/admin/shop-applications?limit=1' : null,
+    role === 'admin' && user?.role === 'admin' && scope==='platform' && tab === 'orders' ? '/admin/shop-applications?limit=1' : null,
   );
   const portal = portals[role];
   useEffect(() => {
@@ -225,7 +230,7 @@ export function Dashboard({ role }: { role: StaffRole }) {
     </main>;
   }
 
-  const allowedTabs = role === 'admin' ? tabs : tabs.filter((item) => item.id === 'orders' || item.id === 'inventory');
+
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><span className="brand-icon" aria-hidden="true">E</span><span>Eastern Fresh<small>Grocery Marketplace</small></span></div>
@@ -248,6 +253,7 @@ export function Dashboard({ role }: { role: StaffRole }) {
         <p className="section-description">{sectionDescriptions[tab]}</p>
       </header>
       <Feedback error={signOutError} />
+      {((role==='shop' && tab==='orders') || tab==='shops') && <Performance vendor={role==='shop'} />}
       {tab === 'orders' && !!pendingApplications.data?.items.length && <div className="notice success" role="status">
         <span>Shop applications are waiting for review. </span>
         <button className="secondary" onClick={() => setTab('shops')}>Review applications</button>
@@ -256,17 +262,63 @@ export function Dashboard({ role }: { role: StaffRole }) {
       {tab === 'inventory' && <Inventory role={role} />}
       {role === 'admin' && tab === 'shops' && <Shops />}
       {role === 'admin' && tab === 'areas' && <Areas />}
-      {role === 'admin' && tab === 'controls' && <AdminControls />}
+      {role === 'admin' && tab === 'controls' && <AdminControls user={user} />}
     </main>
   </div>;
 }
 
-function AdminControls() {
+function Performance({vendor}:{vendor:boolean}) {
+  const data = useResource<{items:{id:string;name:string;total:number;cancelled:number;delivered:number;returned:number}[]}>('/admin/performance');
+  const notices = useResource<{items:{id:number;message:string}[]}>(vendor?'/notifications':null);
+  return <details><summary>Shop performance and notifications · 30 days</summary>
+    <Loading {...data} />
+    {data.data?.items.map(shop=>{
+      const rate = Number(shop.total) ? 100*Number(shop.cancelled)/shop.total : 0;
+      return <p key={shop.id}>{shop.name} · {shop.total||0} orders · {shop.delivered||0} delivered · {shop.returned||0} returned · {rate.toFixed(1)}% vendor cancellations {rate>=10?'· Review needed':rate>=5?'· Warning':''}</p>;
+    })}
+    {notices.data?.items.map(n=><p key={n.id}>{n.message}</p>)}
+  </details>;
+}
+
+function AdminControls({user}:{user:User}) {
+  const [filters,setFilters] = useState('');
+  const [page,setPage] = useState(1);
+  const platform = !user.scope || user.scope==='platform';
   const [revision, setRevision] = useState(0);
-  const audit = useResource<Page<{ id: string; action: string; entityType: string; entityId: string; reason?: string; actorName: string; createdAt: string }>>('/admin/audit-events');
-  const issues = useResource<Page<{ id: string; title: string; description: string; status: string; entity_type: string; entity_id: string }>>('/admin/issues', revision);
+  const audit = useResource<Page<{ id: string; action: string; entityType: string; entityId: string; reason?: string; actorName: string; result:string; createdAt: string }>>('/admin/audit-events?page='+page+'&'+filters,revision);
+  const issues = useResource<Page<{ id: string; title: string; description: string; status: string; entity_type: string; entity_id: string }>>(platform?'/admin/issues':null, revision);
+  const admins = useResource<{items:User[]}>(platform?'/admin/permissions':null,revision);
   const change = useChange(() => setRevision((value) => value + 1));
-  return <div className="split"><Panel title="Audit trail"><Loading {...audit} /><ol>{audit.data?.items.map((event) => <li key={event.id}>{event.action} · {event.entityType} · {event.actorName} · {event.reason ?? 'No reason'} · {new Date(event.createdAt).toLocaleString()}</li>)}</ol></Panel><Panel title="Issues"><Loading {...issues} /><form className="form-stack" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void change.change(async () => { await api('/admin/issues', { method: 'POST', body: { entityType: data.get('entityType'), entityId: data.get('entityId'), title: data.get('title'), description: data.get('description') } }); event.currentTarget.reset(); }, 'Issue created.'); }}><input name="entityType" placeholder="Entity type" required /><input name="entityId" placeholder="Entity UUID" required /><input name="title" placeholder="Issue title" required /><textarea name="description" placeholder="Issue description" required /><button disabled={change.busy}>Create issue</button></form><Feedback error={change.error} notice={change.notice} /><ul className="directory-list">{issues.data?.items.map((issue) => <li key={issue.id}><strong>{issue.title}</strong><small>{issue.status} · {issue.description}</small><select value={issue.status} onChange={(event) => { const status = event.target.value; const resolution = status === 'resolved' || status === 'closed' ? window.prompt('Resolution note?') ?? '' : undefined; void change.change(() => api(`/admin/issues/${issue.id}`, { method: 'PATCH', body: { status, resolution } }), 'Issue updated.'); }}><option value="open">Open</option><option value="in_progress">In progress</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></li>)}</ul></Panel></div>;
+  return <>
+    {platform && <details><summary>Admin permissions</summary>
+      <Loading {...admins} />
+      {admins.data?.items.map(a=><label key={a.id}>{a.email}
+        <select disabled={a.id===user.id || change.busy} value={a.scope??'platform'} onChange={event=>{
+          const scope = event.target.value;
+          const reason = window.prompt('Reason for changing permissions?');
+          if(reason?.trim()) void change.change(()=>api('/admin/permissions/'+a.id,{method:'PATCH',body:{scope,reason}}),'Permissions changed.');
+        }}>{['platform','vendor','catalog','delivery','audit'].map(name=><option key={name}>{name}</option>)}</select>
+      </label>)}
+    </details>}
+    {!platform && <Feedback error={change.error} notice={change.notice} />}
+    <div className={platform?'split':''}><Panel title="Audit trail">
+    <form className="form-stack" onSubmit={event=>{
+      event.preventDefault();
+      const params = new URLSearchParams();
+      new FormData(event.currentTarget).forEach((v,k)=>{if(String(v).trim()) params.set(k,String(v).trim());});
+      setFilters(params.toString()); setPage(1);
+    }}>
+    {['action','actor_id','actor_scope','entity_type','entity_id','request_id','result','from','to'].map(k=>
+      <label key={k}>{k.replaceAll('_',' ')}<input name={k} type={['from','to'].includes(k)?'date':'text'} /></label>)}
+    <button>Filter events</button></form>
+    <button disabled={change.busy} onClick={()=>void change.change(async()=>{
+      const result = await api('/admin/audit-events?download=json&'+filters);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
+      link.download = 'audit.json'; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    },'Exported up to 1,000 matching events.')}>Download filtered JSON</button>
+    <Pagination result={audit.data} page={page} move={setPage} />
+    <Loading {...audit} /><ol>{audit.data?.items.map((event) => <li key={event.id}>{event.action} · {event.entityType} · {event.actorName} · {event.result} · {event.reason ?? 'No reason'} · {new Date(event.createdAt).toLocaleString()}</li>)}</ol></Panel>{platform && <Panel title="Issues"><Loading {...issues} /><form className="form-stack" onSubmit={(event) => { event.preventDefault(); const form=event.currentTarget; const data = new FormData(form); void change.change(async () => { await api('/admin/issues', { method: 'POST', body: { entityType: data.get('entityType'), entityId: data.get('entityId'), title: data.get('title'), description: data.get('description') } }); form.reset(); }, 'Issue created.'); }}><input name="entityType" placeholder="Entity type" required /><input name="entityId" placeholder="Entity UUID" required /><input name="title" placeholder="Issue title" required /><textarea name="description" placeholder="Issue description" required /><button disabled={change.busy}>Create issue</button></form><Feedback error={change.error} notice={change.notice} /><ul className="directory-list">{issues.data?.items.map((issue) => <li key={issue.id}><strong>{issue.title}</strong><small>{issue.status} · {issue.description}</small><select value={issue.status} onChange={(event) => { const status = event.target.value; const resolution = status === 'resolved' || status === 'closed' ? window.prompt('Resolution note?') ?? '' : undefined; void change.change(() => api(`/admin/issues/${issue.id}`, { method: 'PATCH', body: { status, resolution } }), 'Issue updated.'); }}><option value="open">Open</option><option value="in_progress">In progress</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></li>)}</ul></Panel>}</div></>;
 }
 
 function Orders({ role }: { role: StaffRole }) {
@@ -371,7 +423,7 @@ function OrderDetail({ id, role, revision, refresh }: { id: string; role: StaffR
           if (window.confirm('Cancel this order and release its reserved stock?')) void action('cancel', {}, 'Order cancelled.');
         }}>Cancel order</button>}
         {role === 'admin' && order.status === 'delivery_failed' && <>
-          <button disabled={change.busy} onClick={() => { const reason = window.prompt('Reason for retrying this delivery?'); if (reason?.trim()) void action('retry-delivery', { reason }, 'Delivery reopened.'); }}>Retry delivery</button>
+          <button disabled={change.busy || (order.deliveryAttempts?.length??0)>=2} onClick={() => { const reason = window.prompt('Reason for retrying this delivery?'); if (reason?.trim()) void action('retry-delivery', { reason }, 'Delivery reopened.'); }}>Retry delivery</button>
           <button className="secondary" disabled={change.busy} onClick={() => {
             if (!window.confirm('Have the items been physically returned?')) return;
             const restock = window.confirm('Are the returned items suitable for resale?');
@@ -380,6 +432,21 @@ function OrderDetail({ id, role, revision, refresh }: { id: string; role: StaffR
           }}>Confirm return</button>
         </>}
       </div>
+      {order.deliveryAttempts?.map(a=><section key={a.attemptNumber}>
+        <strong>Attempt {a.attemptNumber} · {a.outcome} · {new Date(a.at).toLocaleString()}</strong>
+        <p>{a.recipientName} {a.failureReason} {a.notes} {a.latitude} {a.longitude}</p>
+        {[a.photoUrl,a.signatureUrl,...(a.attachments??[])].map((url,index)=>url?.startsWith('https://') &&
+          <a key={index} href={url} target="_blank" rel="noreferrer">{['Photo','Signature'][index]??'Attachment'} </a>)}
+        {a.items.map(i=><p key={i.productId}>{order.items.find(line=>line.productId===i.productId)?.name} · {i.delivered} delivered · {i.returned} returned</p>)}
+      </section>)}
+      {order.settlement && <p>Collected {formatLkr(order.settlement.collectedMinor)} · Deduction {formatLkr(order.settlement.creditMinor)} · {order.settlement.resolution} {order.settlement.replacementId}</p>}
+      {role==='admin' && order.settlement?.resolution==='pending' && ['credit','replacement'].map(resolution=>
+        <button key={resolution} disabled={change.busy} onClick={()=>{
+          if(!window.confirm('Returned goods inspected and customer decision confirmed?')) return;
+          const restock = window.confirm('Restock these items for resale?');
+          const reason = window.prompt('Reason for '+resolution+'?');
+          if(reason?.trim()) void action('settlement',{resolution,reason,restock},'Return settled.');
+        }}>{resolution==='credit'?'Confirm cash deduction':'Create replacement (cash due, no new fee)'}</button>)}
       <details className="history"><summary>Order history</summary>
         <ol>{order.history.map((event, index) => <li key={`${event.at}-${index}`}>
           {event.action === 'assign' ? 'Rider assigned' : statusLabels[event.status]} · {new Date(event.at).toLocaleString()}
@@ -518,14 +585,17 @@ function ShopApplications({ onReviewed }: { onReviewed: () => void }) {
       <div><span>{application.name}</span><small>{application.email}</small></div>
       <div className="actions">
         <button disabled={change.busy} onClick={() => {
+          const reason = window.prompt('Approval reason after verification?');
+          if (!reason?.trim()) return;
           void change.change(() => api(`/admin/shop-applications/${application.id}/review`, {
-            method: 'POST', body: { decision: 'approved' },
+            method: 'POST', body: { reason, decision: 'approved' },
           }), 'Shop owner approved.');
         }}>Approve</button>
         <button className="secondary danger" disabled={change.busy} onClick={() => {
-          if (!window.confirm(`Decline the application for ${application.shopName}?`)) return;
+          const reason = window.prompt('Why was this application declined? Include how to correct it.');
+          if (!reason?.trim()) return;
           void change.change(() => api(`/admin/shop-applications/${application.id}/review`, {
-            method: 'POST', body: { decision: 'rejected' },
+            method: 'POST', body: { reason, decision: 'rejected' },
           }), 'Application declined.');
         }}>Decline</button>
       </div>

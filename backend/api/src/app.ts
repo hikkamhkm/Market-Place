@@ -17,6 +17,12 @@ export function createApp(db: Knex, options: {
   if (options.trustProxyHops) app.set('trust proxy', options.trustProxyHops);
   app.use(requestContext);
   app.use(express.json({ limit: '32kb' }));
+  if (process.env.SERVE_MOBILE_WEB === 'true') {
+    app.get('/', (_req, res) => res.type('html').send(`<!doctype html><title>Hikkam Marketplace</title>
+      <main style="font:22px system-ui;margin:12% auto;max-width:540px"><h1>Hikkam Marketplace</h1>
+      <p><a href="http://localhost:8081/">Customer shop</a></p><p><a href="/shop/">Vendor dashboard</a></p>
+      <p><a href="/admin/">Admin dashboard</a></p><p><a href="http://localhost:8082/">Rider deliveries</a></p></main>`));
+  }
 
   app.get('/health/live', (_req, res) => { res.json({ status: 'ok' }); });
   app.get('/health/ready', async (_req, res) => {

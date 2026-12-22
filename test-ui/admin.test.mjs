@@ -31,6 +31,7 @@ test('admin dashboard signs in, shows warehouse inventory, packs an order, and a
   await page.getByRole('button', { name: 'Start packing' }).click();
   await page.getByText('Packing started.', { exact: true }).waitFor();
   await page.getByLabel('Rider', { exact: true }).selectOption(rider.id);
+  page.once('dialog', dialog => dialog.accept('Dispatch approved'));
   await page.getByRole('button', { name: 'Assign rider' }).click();
   await page.getByText('Rider assigned.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Mark ready' }).click();

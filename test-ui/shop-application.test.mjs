@@ -51,7 +51,7 @@ test('shop owners apply, stay inactive during review, and receive their shop aft
 
   const owner = await db('users').where({ email: draft.email }).first();
   const review = `/admin/shop-applications/${owner.id}/review`;
-  const approve = { method: 'POST', body: { decision: 'approved' } };
+  const approve = { method: 'POST', body: { decision: 'approved', reason:'Verified details' } };
   assert.equal((await request('/admin/shop-applications', { token: outsider.token })).status, 403);
   assert.equal((await request(review, { ...approve, token: outsider.token })).status, 403);
   assert.equal((await request('/auth/shop-applications', {
@@ -67,12 +67,13 @@ test('shop owners apply, stay inactive during review, and receive their shop aft
   await logIn(adminPage, admin.email);
   await adminPage.getByRole('button', { name: 'Review applications' }).click();
   const row = adminPage.locator('li').filter({ hasText: draft.email });
+  adminPage.once('dialog', dialog => dialog.accept('Verified details'));
   await row.getByRole('button', { name: 'Approve', exact: true }).click();
   await adminPage.getByText('Shop owner approved.', { exact: true }).waitFor();
   assert.equal((await request(review, { ...approve, token: admin.token })).status, 204);
   assert.equal((await db('location_memberships').where({ user_id: owner.id })).length, 1);
 
-  adminPage.once('dialog', (dialog) => dialog.accept());
+  adminPage.once('dialog', (dialog) => dialog.accept('Please correct address'));
   await adminPage.locator('li').filter({ hasText: rejected.email }).getByRole('button', { name: 'Decline' }).click();
   await adminPage.getByText('Application declined.', { exact: true }).waitFor();
   const denied = await request('/auth/login', {

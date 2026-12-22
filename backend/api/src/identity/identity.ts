@@ -1,3 +1,4 @@
+import { auditContext, authorizeAdmin, scopeOf, notify } from '../admin/access.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import type { Knex } from 'knex';
@@ -14,6 +15,7 @@ export interface Actor {
 }
 
 interface UserRow extends Actor {
+  vendor_status_reason?: string | null;
   password_hash: string;
   active: number | boolean;
   vendor_status?: 'pending' | 'approved' | 'rejected' | 'suspended' | null;
@@ -75,6 +77,12 @@ export function requireSession(db: Knex, options: SessionOptions = {}): RequestH
     if (!actor) throw new HttpError(401, 'SIGN_IN_REQUIRED', 'Sign in to continue.');
     res.locals.actor = actor;
     res.locals.sessionHash = sessionHash(token);
+    if (actor.role === 'admin') {
+      const scope = await scopeOf(db, actor.id);
+      await authorizeAdmin(db, actor.id, scope, req.route.path, req.method, res.locals.requestId);
+      Object.assign(actor, { scope });
+      return auditContext.run({ scope, requestId: res.locals.requestId }, next);
+    }
     next();
   };
 }
@@ -159,6 +167,7 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
     }).parse(req.body);
     await db.transaction(async (tx) => {
       const owner = await createUser(tx, details, 'shop', false);
+      await notify(tx, owner.id, 'Shop application received.');
       await tx('shop_applications').insert({ user_id: owner.id, shop_name: shopName, pickup_address: pickupAddress });
       await tx('users').where({ id: owner.id }).update({ vendor_status: 'pending' });
     });
@@ -174,7 +183,7 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
       throw new HttpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
     }
     if (record.role === 'shop' && record.vendor_status === 'suspended') {
-      throw new HttpError(403, 'SHOP_SUSPENDED', 'Your vendor account is suspended. Contact the marketplace administrator.');
+      throw new HttpError(403, 'SHOP_SUSPENDED', record.vendor_status_reason || 'Your vendor account is suspended. Contact the marketplace administrator.');
     }
     if (!record.active) {
       const application = record.role === 'shop'
@@ -184,12 +193,13 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
         throw new HttpError(403, 'SHOP_PENDING', 'Your shop application is awaiting admin approval.');
       }
       if (application?.status === 'rejected') {
-        throw new HttpError(403, 'SHOP_REJECTED', 'Your shop application was declined. Contact the marketplace administrator.');
+        throw new HttpError(403, 'SHOP_REJECTED', record.vendor_status_reason || 'Your shop application was declined. Contact the marketplace administrator.');
       }
       throw new HttpError(401, 'INVALID_CREDENTIALS', 'Email or password is incorrect.');
     }
 
     const user = { id: record.id, name: record.name, email: record.email, role: record.role };
+    if (user.role === 'admin') Object.assign(user, { scope: await scopeOf(db, user.id) });
     const token = randomBytes(32).toString('base64url');
     await db.transaction(async (tx) => {
       // Serialize session creation with password resets after password verification.

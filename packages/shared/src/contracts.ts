@@ -1,6 +1,7 @@
 import type { OrderStatus, Role } from './index.js';
 
 export interface User {
+  scope?: 'platform'|'delivery'|'catalog'|'vendor'|'audit';
   id: string;
   name: string;
   email: string;
@@ -85,6 +86,13 @@ export interface OrderSummary {
 }
 
 export interface Order extends OrderSummary {
+  settlement?: {collectedMinor:number;creditMinor:number;resolution:string;replacementId?:string};
+  deliveryAttempts?: {
+    at:string; attemptNumber:number; outcome:string; recipientName?:string; notes?:string;
+    failureReason?:string; photoUrl?:string; signatureUrl?:string; attachments?:string[];
+    latitude?:string; longitude?:string;
+    items:{productId:string; delivered:number; returned:number}[];
+  }[];
   items: OrderLine[];
   history: { action: string; status: OrderStatus; at: string }[];
   pickupAddress?: string;

@@ -276,11 +276,13 @@ function Tracking({ auth, initialId }: { auth: CustomerSession; initialId: strin
     });
     return () => listener.remove();
   }, []);
+  const notices = useRemote<{items:{id:number;message:string}[]}>(auth.api,'/notifications',revision);
   const orders = useRemote<Page<OrderSummary>>(auth.api, `/orders?page=${page}`, revision);
   const details = useRemote<{ order: Order }>(auth.api, selected ? `/orders/${selected}` : null, revision);
   const order = details.data?.order;
 
   return <>
+    {notices.data?.items.slice(0,5).map(item=><TextLine key={item.id}>{item.message}</TextLine>)}
     <Row><Label>Order history</Label><Button label="Refresh orders" secondary onPress={refresh} /></Row>
     <Feedback {...orders} refresh={refresh} />
     {orders.data?.items.length === 0 && <TextLine muted>Orders will appear here after checkout.</TextLine>}
@@ -296,6 +298,11 @@ function Tracking({ auth, initialId }: { auth: CustomerSession; initialId: strin
       <Feedback {...details} refresh={refresh} />
       {order && <>
         <OrderInfo order={order} contact />
+        {order.settlement && <Label>Paid {formatLkr(order.settlement.collectedMinor)} · {order.settlement.resolution}</Label>}
+        {order.deliveryAttempts?.map(a=><View key={a.attemptNumber}>
+          <TextLine>Attempt {a.attemptNumber} · {a.outcome} · {new Date(a.at).toLocaleString()} {a.recipientName}</TextLine>
+          {a.items.map(i=><TextLine key={i.productId}>{order.items.find(line=>line.productId===i.productId)?.name} · {i.delivered} delivered · {i.returned} returned</TextLine>)}
+        </View>)}
         <Label>Updates</Label>
         {order.history.map((event, index) => <TextLine key={`${event.at}-${index}`} muted>
           {event.action === 'assign' ? 'Rider assigned' : statusLabels[event.status]} · {new Date(event.at).toLocaleString()}

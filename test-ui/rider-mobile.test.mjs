@@ -41,6 +41,7 @@ test('rider app shows assigned orders and records pickup and cash delivery', asy
   await page.getByRole('button', { name: 'Record pickup', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm pickup', exact: true }).click();
   await page.getByRole('button', { name: 'Mark delivered', exact: true }).click();
+  await page.getByLabel('Recipient name').fill('Customer');
   await page.getByRole('button', { name: 'Confirm cash and delivery', exact: true }).click();
   await page.getByText('Delivery and cash collection recorded.', { exact: true }).waitFor();
   await page.getByText(/Cash collected/).waitFor();

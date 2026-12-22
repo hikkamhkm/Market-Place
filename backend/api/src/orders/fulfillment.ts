@@ -1,3 +1,4 @@
+import { notify, openIssue } from '../admin/access.js';
 import crypto from 'node:crypto';
 import type { OrderAction, OrderStatus } from '@grocery/shared';
 import type { Knex } from 'knex';
@@ -11,7 +12,7 @@ import { recordAdminAudit } from '../admin/controls.js';
 type DeliveryItem = { productId: string; deliveredQuantity: number; returnedQuantity: number; reason?: string };
 type DeliveryProof = { recipientName?: string; notes?: string; photoUrl?: string; signatureUrl?: string; latitude?: number; longitude?: number; deliveredItems?: DeliveryItem[]; issueAttachments?: { url: string; type?: 'photo' | 'document' | 'other' }[] };
 type Action = { name: 'assign'; riderId: string; reason: string }
-  | ({ name: 'deliver'; cashCollected: true } & DeliveryProof)
+  | ({ name: 'deliver'; cashCollected: true; collectedMinor?: number } & DeliveryProof)
   | ({ name: 'fail-delivery'; reason: string } & DeliveryProof)
   | { name: 'confirm-return'; restock: boolean; reason: string }
   | { name: Exclude<OrderAction, 'deliver' | 'confirm-return' | 'retry-delivery' | 'fail-delivery'>; reason?: string }
@@ -99,6 +100,10 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       if (action.name === 'retry-delivery' && (!assignment || !(await tx('users').where({ id: assignment.rider_id, role: 'rider', active: true }).first()))) {
         throw new HttpError(409, 'RIDER_REQUIRED', 'Assign an active rider before retrying delivery.');
       }
+      if (action.name === 'retry-delivery') {
+        const failed = await tx('delivery_attempts').where({order_id:id,outcome:'failed'}).count('* as n').first();
+        if (Number(failed?.n) >= 2) throw new HttpError(409,'RETRY_LIMIT','Two attempts failed. Review and confirm return.');
+      }
       await changeStock(tx, id, action);
       status = transition.to;
     }
@@ -106,14 +111,38 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       const attempt = await tx('delivery_attempts').where({ order_id: id }).count<{ count: number | string }[]>({ count: '*' }).first();
       const attemptId = crypto.randomUUID();
       await tx('delivery_attempts').insert({ id: attemptId, order_id: id, rider_id: actor.id, attempt_number: Number(attempt?.count ?? 0) + 1, outcome: action.name === 'deliver' ? 'delivered' : 'failed', recipient_name: action.recipientName ?? null, notes: action.notes ?? null, failure_reason: action.name === 'fail-delivery' ? action.reason : null, photo_url: action.photoUrl ?? null, signature_url: action.signatureUrl ?? null, latitude: action.latitude ?? null, longitude: action.longitude ?? null });
-      const lines = await tx<ItemRow>('order_items').where({ order_id: id });
-      for (const item of action.deliveredItems ?? []) {
-        const line = lines.find((entry) => entry.product_id === item.productId);
-        if (!line || item.deliveredQuantity + item.returnedQuantity > line.quantity) throw new HttpError(422, 'INVALID_DELIVERY_QUANTITY', 'Delivered and returned quantities cannot exceed the ordered quantity.');
-        await tx('delivery_attempt_items').insert({ id: crypto.randomUUID(), attempt_id: attemptId, product_id: item.productId, ordered_quantity: line.quantity, delivered_quantity: item.deliveredQuantity, returned_quantity: item.returnedQuantity, reason: item.reason ?? null });
+      if (action.name === 'deliver') {
+        const lines = await tx<ItemRow>('order_items').where({order_id:id});
+        const results = action.deliveredItems ?? lines.map(line => ({
+          productId:line.product_id, deliveredQuantity:line.quantity, returnedQuantity:0, reason:undefined
+        }));
+        const invalid = () => new HttpError(422,'INVALID_DELIVERY_QUANTITY','Account for each item exactly once. Report failure if nothing was delivered.');
+        if (results.length !== lines.length || new Set(results.map(i=>i.productId)).size !== lines.length
+          || !results.some(i=>i.deliveredQuantity>0)) throw invalid();
+        let credit = 0;
+        for (const item of results) {
+          const line = lines.find(entry=>entry.product_id===item.productId);
+          if (!line || item.deliveredQuantity + item.returnedQuantity !== line.quantity) throw invalid();
+          credit += line.price_minor * item.returnedQuantity;
+          await tx('delivery_attempt_items').insert({id:crypto.randomUUID(),attempt_id:attemptId,product_id:item.productId,
+            ordered_quantity:line.quantity,delivered_quantity:item.deliveredQuantity,returned_quantity:item.returnedQuantity,reason:item.reason ?? null});
+        }
+        const expected = Number(order.total_minor) - credit;
+        if (action.collectedMinor !== undefined && action.collectedMinor !== expected) {
+          throw new HttpError(422,'CASH_MISMATCH','Cash must match delivered items plus the delivery fee.');
+        }
+        const partial = results.some(item=>item.returnedQuantity>0);
+        if (partial && action.collectedMinor === undefined) throw new HttpError(422,'CASH_REQUIRED','Confirm the adjusted cash amount.');
+        await tx('delivery_settlements').insert({order_id:id,credit_minor:credit,collected_minor:expected,resolution:partial?'pending':'full'});
+        if (partial) await openIssue(tx,actor.id,'order',id,'Partial return','Inspect returned stock and confirm a deduction or replacement.');
+      } else if (Number(attempt?.count) >= 1) {
+        await openIssue(tx,actor.id,'order',id,'Retry limit reached','Two deliveries failed. Review the return.');
       }
       for (const item of action.issueAttachments ?? []) await tx('delivery_issue_attachments').insert({ id: crypto.randomUUID(), attempt_id: attemptId, url: item.url, attachment_type: item.type ?? 'photo' });
     }
+    await notify(tx, order.customer_id, 'Order #' + id.slice(0,8) + ' - ' +
+      (action.name === 'assign' ? 'rider assigned' : status.replaceAll('_',' ')));
+    if (action.name === 'assign') await notify(tx,action.riderId,'New assignment #' + id.slice(0,8));
     const cashStatus = status === 'delivered' ? 'collected'
       : status === 'cancelled' || status === 'returned' ? 'void' : order.cash_status;
     await tx('orders').where({ id }).update({ status, cash_status: cashStatus, updated_at: new Date() });
@@ -124,6 +153,16 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
     });
     if (actor.role === 'admin') {
       await recordAdminAudit(tx, actor.id, { action: `order_${action.name}`, entityType: 'order', entityId: id, reason: 'reason' in action ? action.reason : undefined, details: action });
+    }
+    if (action.name === 'cancel' && actor.role === 'shop') {
+      const totals = await tx('orders as o').leftJoin('order_events as e',function(){
+        this.on('o.id','e.order_id').andOnVal('e.action','=','cancel');
+      }).leftJoin('users as u','u.id','e.actor_id').where('o.location_id',order.location_id)
+        .where('o.created_at','>=',new Date(Date.now()-30*86400000))
+        .select(tx.raw("COUNT(*) AS total, SUM(IF(u.role='shop',1,0)) AS cancelled")).first();
+      const rate = Number(totals.cancelled) / Number(totals.total);
+      if (rate >= 0.05) await notify(tx,actor.id,'Vendor cancellation warning. Review your 30-day performance.');
+      if (rate >= 0.1) await openIssue(tx,actor.id,'shop',order.location_id,'Vendor cancellation review','At least 10% of orders cancelled by vendor in 30 days.');
     }
   }));
 }

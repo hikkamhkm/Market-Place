@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AppState, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { formatLkr, type Order, type OrderSummary, type Page } from '@grocery/shared';
 import {
-  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, radius, Row, Shell, SignIn, Status,
+  Button, Card, Feedback, idempotent, Label, OrderInfo, Pager, palette, Row, Shell, SignIn, Status,
   TextLine, useAction, useRemote, useSession,
 } from '@grocery/mobile-ui';
 
@@ -11,7 +11,7 @@ type DeliveryAction = 'pickup' | 'deliver' | 'fail-delivery';
 
 const confirmation = {
   pickup: { prompt: 'Confirm you received the packed order from the pickup location.', button: 'Confirm pickup' },
-  deliver: { prompt: 'Confirm that you handed over the order and received the full cash amount.', button: 'Confirm cash and delivery' },
+  deliver: { prompt: 'Confirm that you handed over the order and received the amount shown below.', button: 'Confirm cash and delivery' },
   'fail-delivery': { prompt: 'Confirm the order could not be delivered. Follow dispatch instructions for returning it.', button: 'Confirm failed attempt' },
 } satisfies Record<DeliveryAction, { prompt: string; button: string }>;
 
@@ -103,15 +103,28 @@ function Assignment({ auth, id, revision, refresh }: {
   const order = details.data?.order;
   const mayConfirm = order && selected && (selected === 'pickup' ? order.status === 'ready' : ['picked_up', 'out_for_delivery'].includes(order.status));
 
+  const [failure, setFailure] = useState('');
+  const collectedMinor = order ? order.feeMinor + order.items.reduce((sum,item) =>
+    sum + item.priceMinor * Number(delivered[item.productId] ?? item.quantity),0) : 0;
+  const invalid = order?.items.some(item => {
+    const sent = delivered[item.productId] ?? String(item.quantity);
+    const back = returned[item.productId] ?? '0';
+    return !/^\d+$/.test(sent) || !/^\d+$/.test(back) || Number(sent)+Number(back)!==item.quantity;
+  });
+
   function confirm(action: DeliveryAction) {
     const user = auth.session?.user;
     if (!user) return;
     void update.run(async () => {
       const deliveredItems = order?.items.map((item) => ({ productId: item.productId, deliveredQuantity: Number(delivered[item.productId] ?? item.quantity), returnedQuantity: Number(returned[item.productId] ?? 0) })) ?? [];
-      const proof = { ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }), ...(photoUrl.trim() && { photoUrl: photoUrl.trim() }), ...(signatureUrl.trim() && { signatureUrl: signatureUrl.trim() }), ...(latitude.trim() && { latitude: Number(latitude) }), ...(longitude.trim() && { longitude: Number(longitude) }), ...(action === 'deliver' && { deliveredItems }), ...(attachmentUrl.trim() && { issueAttachments: [{ url: attachmentUrl.trim(), type: 'photo' as const }] }) };
-      const body = action === 'deliver' ? { cashCollected: true, recipientName: recipientName.trim(), ...proof } : { reason: 'Recipient unavailable', ...proof };
+      const proof = { ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }), ...(photoUrl.trim() && { photoUrl: photoUrl.trim() }), ...(action === 'deliver' && signatureUrl.trim() && { signatureUrl: signatureUrl.trim() }), ...(latitude.trim() && { latitude: Number(latitude) }), ...(longitude.trim() && { longitude: Number(longitude) }), ...(action === 'deliver' && { deliveredItems }), ...(attachmentUrl.trim() && { issueAttachments: [{ url: attachmentUrl.trim(), type: 'photo' as const }] }) };
+      const body = action === 'pickup' ? {} : action === 'deliver'
+        ? { cashCollected: true, collectedMinor, recipientName:recipientName.trim(), ...proof }
+        : { reason:failure.trim(), ...proof };
       await idempotent(auth.api, 'delivery', user.id, `/orders/${id}/${action}`, body);
       setNotice(action === 'pickup' ? 'Pickup recorded.' : action === 'deliver' ? 'Delivery and cash collection recorded.' : 'Failed delivery attempt recorded.');
+      setFailure(''); setRecipientName(''); setDeliveryNotes(''); setPhotoUrl(''); setSignatureUrl('');
+      setLatitude(''); setLongitude(''); setAttachmentUrl(''); setDelivered({}); setReturned({});
       setSelected(undefined);
       refresh();
     });
@@ -121,19 +134,27 @@ function Assignment({ auth, id, revision, refresh }: {
     <Text accessibilityRole="header" style={styles.sectionTitle}>Assignment #{id.slice(0, 8)}</Text>
     <Feedback {...details} refresh={refresh} />
     {order && <>
-      <OrderInfo order={order} contact showCash />
+      <OrderInfo order={order} contact />
+      {order.cashStatus==='due' && selected!=='deliver' && <Label>Cash to collect · {formatLkr(order.totalMinor)}</Label>}
+      {order.settlement && <Label>Received {formatLkr(order.settlement.collectedMinor)}</Label>}
+      {order.deliveryAttempts?.map(a=><TextLine key={a.attemptNumber}>Attempt {a.attemptNumber} · {a.outcome} · {new Date(a.at).toLocaleString()}</TextLine>)}
       {mayConfirm && selected ? <>
         <TextLine>{confirmation[selected].prompt}</TextLine>
+        {selected !== 'pickup' && <>
+        {selected === 'fail-delivery' && <TextInput accessibilityLabel="Failure reason" placeholder="Failure reason" style={styles.input} value={failure} onChangeText={setFailure} />}
         {selected === 'deliver' && <TextInput accessibilityLabel="Recipient name" placeholder="Recipient name" value={recipientName} onChangeText={setRecipientName} style={styles.input} />}
         <TextInput accessibilityLabel="Delivery notes" placeholder="Notes (optional)" value={deliveryNotes} onChangeText={setDeliveryNotes} style={styles.input} />
         <TextInput accessibilityLabel="Photo proof URL" placeholder="Photo proof URL (optional)" value={photoUrl} onChangeText={setPhotoUrl} style={styles.input} autoCapitalize="none" />
         {selected === 'deliver' && <TextInput accessibilityLabel="Signature proof URL" placeholder="Signature proof URL (optional)" value={signatureUrl} onChangeText={setSignatureUrl} style={styles.input} autoCapitalize="none" />}
         <TextInput accessibilityLabel="Issue attachment URL" placeholder="Issue attachment URL (optional)" value={attachmentUrl} onChangeText={setAttachmentUrl} style={styles.input} autoCapitalize="none" />
         <Row><TextInput accessibilityLabel="Latitude" placeholder="Latitude" value={latitude} onChangeText={setLatitude} style={styles.input} keyboardType="decimal-pad" /><TextInput accessibilityLabel="Longitude" placeholder="Longitude" value={longitude} onChangeText={setLongitude} style={styles.input} keyboardType="decimal-pad" /></Row>
+        {selected === 'deliver' && <TextLine>Item / ordered · Delivered · Returned</TextLine>}
         {selected === 'deliver' && order.items.map((item) => <Row key={item.productId}><TextLine>{item.name} / {item.quantity}</TextLine><TextInput accessibilityLabel={`${item.name} delivered quantity`} placeholder="Delivered" value={delivered[item.productId] ?? String(item.quantity)} onChangeText={(value) => setDelivered((current) => ({ ...current, [item.productId]: value }))} style={styles.quantityInput} keyboardType="number-pad" /><TextInput accessibilityLabel={`${item.name} returned quantity`} placeholder="Returned" value={returned[item.productId] ?? '0'} onChangeText={(value) => setReturned((current) => ({ ...current, [item.productId]: value }))} style={styles.quantityInput} keyboardType="number-pad" />
         </Row>)}
+        {selected === 'deliver' && <Label>{invalid ? 'Delivered plus returned must equal ordered.' : 'Confirm cash of '+formatLkr(collectedMinor)}</Label>}
+        </>}
         <Row>
-          <Button label={confirmation[selected].button} disabled={update.busy || (selected === 'deliver' && !recipientName.trim())} onPress={() => confirm(selected)} />
+          <Button label={confirmation[selected].button} disabled={update.busy || (selected === 'fail-delivery' && !failure.trim()) || (selected === 'deliver' && (!recipientName.trim() || invalid))} onPress={() => confirm(selected)} />
           <Button label="Go back" secondary disabled={update.busy} onPress={() => { setSelected(undefined); update.clear(); }} />
         </Row>
       </> : order.status === 'ready'
@@ -150,7 +171,7 @@ function Assignment({ auth, id, revision, refresh }: {
 }
 
 const styles = StyleSheet.create({
-  banner: { padding: 20, borderRadius: radius.panel, gap: 6, backgroundColor: palette.green },
+  banner: { padding: 20, borderRadius: 16, gap: 6, backgroundColor: palette.green },
   bannerKicker: { color: palette.pale, fontWeight: '700', fontSize: 13 },
   bannerTitle: { color: palette.white, fontSize: 30, fontWeight: '800', letterSpacing: -0.8 },
   bannerText: { color: palette.white, fontSize: 15, lineHeight: 22 },
@@ -162,8 +183,8 @@ const styles = StyleSheet.create({
   queueWide: { flex: 1 },
   queueRow: { borderTopWidth: 1, borderColor: palette.border, paddingTop: 12, gap: 6 },
   cashLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
-  input: { borderWidth: 1, borderColor: palette.border, borderRadius: radius.field, padding: 10, backgroundColor: palette.white, minHeight: 42 },
-  quantityInput: { borderWidth: 1, borderColor: palette.border, borderRadius: radius.field, padding: 8, backgroundColor: palette.white, minHeight: 38, width: 86 },
+  input: { borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 10, backgroundColor: palette.white, minHeight: 42 },
+  quantityInput: { borderWidth: 1, borderColor: palette.border, borderRadius: 12, padding: 8, backgroundColor: palette.white, minHeight: 38, width: 86 },
   detailWide: { width: '53%' },
   sectionTitle: { color: palette.ink, fontSize: 21, fontWeight: '800', letterSpacing: -0.45 },
   assignmentMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
