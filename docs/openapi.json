@@ -28,29 +28,38 @@
                   "email",
                   "password",
                   "shopName",
-                  "pickupAddress"
+                  "pickupAddress",
+                  "documents"
                 ],
                 "properties": {
                   "name": {
                     "type": "string",
+                    "minLength": 1,
                     "maxLength": 100
                   },
                   "email": {
                     "type": "string",
-                    "format": "email"
+                    "format": "email",
+                    "maxLength": 254
                   },
                   "password": {
                     "type": "string",
+                    "minLength": 12,
                     "maxLength": 128,
-                    "minLength": 12
+                    "writeOnly": true
                   },
                   "shopName": {
                     "type": "string",
+                    "minLength": 1,
                     "maxLength": 120
                   },
                   "pickupAddress": {
                     "type": "string",
+                    "minLength": 1,
                     "maxLength": 300
+                  },
+                  "documents": {
+                    "$ref": "#/components/schemas/VendorDocuments"
                   }
                 }
               }
@@ -77,6 +86,46 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current account state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many attempts. Retry after the rate limit window.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "default": {
             "description": "API error",
             "content": {
@@ -87,13 +136,26 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must match the configured dashboard origin.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          }
+        ],
+        "description": "Creates an inactive owner account and the first pending application version. An admin must verify the four document references before approving."
       }
     },
     "/admin/shop-applications": {
       "get": {
         "operationId": "listShopApplications",
-        "summary": "List pending shop applications (admin only)",
+        "summary": "List shop applications by status (admin only)",
         "security": [
           {
             "mobileSession": []
@@ -120,11 +182,24 @@
               "minimum": 1,
               "maximum": 50
             }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "rejected"
+              ],
+              "default": "pending"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Pending applications",
+            "description": "Applications matching the selected status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -195,7 +270,7 @@
     "/admin/shop-applications/{id}/review": {
       "post": {
         "operationId": "reviewShopApplication",
-        "summary": "Approve or decline a shop application (admin only)",
+        "summary": "Approve, reject or reopen a shop application",
         "security": [
           {
             "mobileSession": []
@@ -223,15 +298,28 @@
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
-                  "decision"
+                  "decision",
+                  "reason",
+                  "version"
                 ],
                 "properties": {
                   "decision": {
                     "type": "string",
                     "enum": [
                       "approved",
-                      "rejected"
+                      "rejected",
+                      "reopened"
                     ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  },
+                  "version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
                   }
                 }
               }
@@ -242,6 +330,56 @@
           "204": {
             "description": "Review recorded"
           },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Requires platform or vendor admin access and a valid origin for cookie writes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown application.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale version, incomplete verification or invalid transition.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "default": {
             "description": "API error",
             "content": {
@@ -251,6 +389,409 @@
                 }
               }
             }
+          }
+        },
+        "description": "Platform and vendor admins submit the current version and a reason. Approval requires four verified, unexpired documents. Reopening allows the rejected applicant to submit a new version."
+      }
+    },
+    "/auth/accept-staff": {
+      "post": {
+        "operationId": "acceptStaffInvite",
+        "summary": "Accept a shop staff invitation",
+        "description": "Use the invited email and the single-use code supplied privately by the owner. Existing active shop users must supply their current password. New users choose a password. Sign in separately after acceptance.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must match the configured dashboard origin.",
+            "schema": { "type": "string", "format": "uri" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["email", "name", "password", "token"],
+                "properties": {
+                  "email": { "type": "string", "format": "email", "maxLength": 254 },
+                  "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+                  "password": { "type": "string", "minLength": 12, "maxLength": 128, "writeOnly": true },
+                  "token": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$", "writeOnly": true }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Membership created and invitation consumed." },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Origin or credentials rejected.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "Invitation expired, revoked, consumed or invalid, or the user is already a member.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": {
+            "description": "Too many attempts. Retry after the rate limit window.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/auth/resubmit-shop": {
+      "post": {
+        "operationId": "resubmitShopApplication",
+        "summary": "Submit a corrected application",
+        "description": "Use the original credentials after an admin reopens a rejected application. All four references must be provided again. Earlier versions remain available for review.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "Must match the configured dashboard origin.",
+            "schema": { "type": "string", "format": "uri" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["email", "password", "shopName", "pickupAddress", "documents"],
+                "properties": {
+                  "email": { "type": "string", "format": "email", "maxLength": 254 },
+                  "password": { "type": "string", "maxLength": 128, "writeOnly": true },
+                  "shopName": { "type": "string", "minLength": 1, "maxLength": 120 },
+                  "pickupAddress": { "type": "string", "minLength": 1, "maxLength": 300 },
+                  "documents": { "$ref": "#/components/schemas/VendorDocuments" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "New pending version recorded." },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Origin or credentials rejected.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "Application is not rejected and reopened.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": {
+            "description": "Too many attempts. Retry after the rate limit window.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/admin/shop-applications/{id}/history": {
+      "get": {
+        "operationId": "getShopApplicationHistory",
+        "summary": "Read versioned application evidence and decisions",
+        "description": "Platform and vendor admins use the applicant user ID. Versions and decisions are newest first. Match documents to their version. An unknown ID returns empty arrays.",
+        "security": [{ "mobileSession": [] }, { "browserSession": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": {
+            "description": "Application history.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ShopApplicationHistory" } } }
+          },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Requires platform or vendor admin access and a valid origin for cookie writes.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/admin/shop-applications/{id}/verify": {
+      "post": {
+        "operationId": "verifyShopApplicationDocument",
+        "summary": "Review one document on the pending version",
+        "description": "Platform and vendor admins can record a check for the current version. Expired documents cannot be verified. Use the applicant user ID.",
+        "security": [{ "mobileSession": [] }, { "browserSession": [] }],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["version", "kind", "status"],
+                "properties": {
+                  "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                  "kind": { "type": "string", "enum": ["identity", "registration", "address", "payout"] },
+                  "status": { "type": "string", "enum": ["verified", "invalid"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Document check recorded." },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Requires platform or vendor admin access and a valid origin for cookie writes.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "Stale or non-pending application, missing evidence or expired document.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/vendors": {
+      "get": {
+        "operationId": "listVendorShops",
+        "summary": "List shops available for account management",
+        "description": "Owners see their active shops. Platform admins see all shops. Staff memberships alone do not grant owner access.",
+        "security": [{ "mobileSession": [] }, { "browserSession": [] }],
+        "responses": {
+          "200": {
+            "description": "Available shops.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["shops"],
+                  "properties": {
+                    "shops": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["id", "name"],
+                        "properties": { "id": { "type": "string", "format": "uuid" }, "name": { "type": "string" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Role or admin scope denied.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/vendors/{id}": {
+      "get": {
+        "operationId": "getVendorAccount",
+        "summary": "Read a shop account and settlement history",
+        "description": "Owners and platform admins only. The profile is omitted if absent. MySQL BIGINT values are decimal strings. Permission flags are 0 or 1. Invitation tokens are never returned here.",
+        "security": [{ "mobileSession": [] }, { "browserSession": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" },
+            "description": "Shop location ID from GET /vendors."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shop, team, earnings, adjustments and payout history.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VendorAccount" } } }
+          },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Role or admin scope denied.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Shop not found or not owned by this user.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/vendors/{id}/team": {
+      "post": {
+        "operationId": "manageVendorTeam",
+        "summary": "Manage a shop profile and staff",
+        "description": "Only the shop owner can make changes. Inventory access covers catalog and pricing. Packing grants cancellation only to managers. Share the invitation code privately.",
+        "security": [{ "mobileSession": [] }, { "browserSession": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" },
+            "description": "Shop location ID from GET /vendors."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VendorTeamCommand" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Inviting returns a single-use token once. Other actions return an empty object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["token"],
+                      "properties": { "token": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" } }
+                    },
+                    { "type": "object", "additionalProperties": false, "properties": {} }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Role or admin scope denied.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Shop or eligible member not found.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "An invitation is already active or cannot be revoked.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/vendors/{id}/finance": {
+      "post": {
+        "operationId": "manageVendorFinance",
+        "summary": "Manage commissions, payment destinations and payouts",
+        "description": "Owners use account and request. Platform admins use verify, rule, adjust and decide. Recording a transfer does not send funds. Omit bank credentials and personal data from reasons.",
+        "security": [{ "mobileSession": [] }, { "browserSession": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" },
+            "description": "Shop location ID from GET /vendors."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VendorFinanceCommand" } } }
+        },
+        "responses": {
+          "204": { "description": "Financial change recorded." },
+          "400": {
+            "description": "Invalid fields or malformed JSON.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "Sign in required.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "Role or admin scope denied.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "Shop not found or not owned by this user.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "Invalid rate, fee, period, account, balance, payout transition or payment reference.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "default": {
+            "description": "API error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       }
@@ -2711,6 +3252,604 @@
           "updatedAt",
           "items",
           "history"
+        ]
+      },
+      "VendorDocument": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ref"],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]{3,179}$",
+            "description": "Private reference to externally stored evidence. Supply a reference for each document type."
+          },
+          "expiry": { "type": "string", "format": "date" }
+        }
+      },
+      "VendorDocuments": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["identity", "registration", "address", "payout"],
+        "properties": {
+          "identity": { "$ref": "#/components/schemas/VendorDocument" },
+          "registration": { "$ref": "#/components/schemas/VendorDocument" },
+          "address": { "$ref": "#/components/schemas/VendorDocument" },
+          "payout": { "$ref": "#/components/schemas/VendorDocument" }
+        },
+        "examples": [
+          {
+            "identity": { "ref": "id_demo" },
+            "registration": { "ref": "reg_demo" },
+            "address": { "ref": "addr_demo" },
+            "payout": { "ref": "bank_demo" }
+          }
+        ]
+      },
+      "ShopApplicationHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["versions", "documents", "decisions"],
+        "properties": {
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["user_id", "version", "shop_name", "pickup_address", "submitted_at"],
+              "properties": {
+                "user_id": { "type": "string", "format": "uuid" },
+                "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "shop_name": { "type": "string" },
+                "pickup_address": { "type": "string" },
+                "submitted_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "documents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["user_id", "version", "kind", "file_ref", "expires_on", "status", "checked_by", "checked_at"],
+              "properties": {
+                "user_id": { "type": "string", "format": "uuid" },
+                "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "kind": { "type": "string", "enum": ["identity", "registration", "address", "payout"] },
+                "file_ref": { "type": "string" },
+                "expires_on": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "MySQL DATE serialized at midnight UTC."
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "status": { "type": "string", "enum": ["pending", "verified", "invalid"] },
+                "checked_by": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+                "checked_at": { "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }] }
+              }
+            }
+          },
+          "decisions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "user_id", "version", "reviewer_id", "decision", "reason", "decided_at"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "user_id": { "type": "string", "format": "uuid" },
+                "version": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+                "reviewer_id": { "type": "string", "format": "uuid" },
+                "decision": { "type": "string", "enum": ["approved", "rejected", "reopened"] },
+                "reason": { "type": "string" },
+                "decided_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          }
+        }
+      },
+      "VendorAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "members",
+          "invites",
+          "staffEvents",
+          "earnings",
+          "outstanding",
+          "accounts",
+          "rules",
+          "adjustments",
+          "payouts",
+          "events",
+          "items"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "name", "email", "staff_role", "can_inventory", "can_pack"],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "name": { "type": "string" },
+                "email": { "type": "string", "format": "email", "maxLength": 254 },
+                "staff_role": { "type": "string", "enum": ["owner", "employee", "manager"] },
+                "can_inventory": { "type": "integer", "enum": [0, 1] },
+                "can_pack": { "type": "integer", "enum": [0, 1] }
+              }
+            }
+          },
+          "invites": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "email", "status", "expires_at"],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "email": { "type": "string", "format": "email", "maxLength": 254 },
+                "status": { "type": "string", "enum": ["pending", "revoked", "accepted"] },
+                "expires_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "staffEvents": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "location_id",
+                "actor_id",
+                "member_id",
+                "invitation_id",
+                "action",
+                "details",
+                "created_at",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "location_id": { "type": "string", "format": "uuid" },
+                "actor_id": { "type": "string", "format": "uuid" },
+                "member_id": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+                "invitation_id": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+                "action": { "type": "string", "enum": ["invited", "accepted", "revoked", "updated", "removed"] },
+                "details": { "anyOf": [{ "type": "object" }, { "type": "null" }] },
+                "created_at": { "type": "string", "format": "date-time" },
+                "name": { "type": "string" }
+              }
+            }
+          },
+          "profile": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["location_id", "legal_name", "registration_ref", "phone", "district", "updated_at"],
+            "properties": {
+              "location_id": { "type": "string", "format": "uuid" },
+              "legal_name": { "type": "string" },
+              "registration_ref": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+              "phone": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+              "district": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+              "updated_at": { "type": "string", "format": "date-time" }
+            }
+          },
+          "earnings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "order_id",
+                "location_id",
+                "rule_id",
+                "gross_minor",
+                "fee_minor",
+                "payout_id",
+                "earned_at",
+                "status",
+                "resolution"
+              ],
+              "properties": {
+                "order_id": { "type": "string", "format": "uuid" },
+                "location_id": { "type": "string", "format": "uuid" },
+                "rule_id": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "gross_minor": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "fee_minor": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "payout_id": { "anyOf": [{ "type": "string", "format": "uuid" }, { "type": "null" }] },
+                "earned_at": { "type": "string", "format": "date-time" },
+                "status": {
+                  "anyOf": [
+                    { "type": "string", "enum": ["pending", "approved", "rejected", "paid", "failed"] },
+                    { "type": "null" }
+                  ]
+                },
+                "resolution": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+              }
+            }
+          },
+          "outstanding": {
+            "type": "integer",
+            "description": "Unpaid net earnings in LKR minor units, including pending payouts. Orders without an assessed commission are excluded."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "holder", "last_four", "verified_at"],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "holder": { "type": "string" },
+                "last_four": { "type": "string", "pattern": "^[0-9]{4}$" },
+                "verified_at": { "anyOf": [{ "type": "string", "format": "date-time" }, { "type": "null" }] },
+                "provider_ref": { "type": "string", "description": "Platform admins only." }
+              }
+            }
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "location_id", "kind", "rate", "created_by", "reason", "created_at"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "location_id": { "type": "string", "format": "uuid" },
+                "kind": { "type": "string", "enum": ["percent", "fixed"] },
+                "rate": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+                "created_by": { "type": "string", "format": "uuid" },
+                "reason": { "type": "string" },
+                "created_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "adjustments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "order_id", "previous_minor", "revised_minor", "actor_id", "reason", "created_at"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "order_id": { "type": "string", "format": "uuid" },
+                "previous_minor": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]+$",
+                      "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                    },
+                    { "type": "null" }
+                  ]
+                },
+                "revised_minor": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "actor_id": { "type": "string", "format": "uuid" },
+                "reason": { "type": "string" },
+                "created_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "payouts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "location_id",
+                "account_id",
+                "period_start",
+                "period_end",
+                "cadence",
+                "amount_minor",
+                "status",
+                "payment_ref",
+                "created_at"
+              ],
+              "properties": {
+                "id": { "type": "string", "format": "uuid" },
+                "location_id": { "type": "string", "format": "uuid" },
+                "account_id": { "type": "string", "format": "uuid" },
+                "period_start": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "MySQL DATE serialized at midnight UTC."
+                },
+                "period_end": {
+                  "type": "string",
+                  "format": "date-time",
+                  "description": "MySQL DATE serialized at midnight UTC."
+                },
+                "cadence": { "type": "string", "enum": ["weekly", "monthly"] },
+                "amount_minor": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "status": { "type": "string", "enum": ["pending", "approved", "rejected", "paid", "failed"] },
+                "payment_ref": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+                "created_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "payout_id", "actor_id", "status", "reason", "created_at"],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                },
+                "payout_id": { "type": "string", "format": "uuid" },
+                "actor_id": { "type": "string", "format": "uuid" },
+                "status": { "type": "string", "enum": ["pending", "approved", "rejected", "paid", "failed"] },
+                "reason": { "type": "string" },
+                "created_at": { "type": "string", "format": "date-time" }
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["order_id", "payout_id", "amount_minor"],
+              "properties": {
+                "order_id": { "type": "string", "format": "uuid" },
+                "payout_id": { "type": "string", "format": "uuid" },
+                "amount_minor": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$",
+                  "description": "Unsigned MySQL BIGINT encoded as a decimal string."
+                }
+              }
+            }
+          }
+        }
+      },
+      "VendorTeamCommand": {
+        "oneOf": [
+          {
+            "title": "profile",
+            "description": "Create or update the shop profile.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "legalName", "registration", "phone", "district"],
+            "properties": {
+              "action": { "const": "profile" },
+              "legalName": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "registration": { "type": "string", "minLength": 1, "maxLength": 100 },
+              "phone": { "type": "string", "pattern": "^\\+?[0-9]{8,20}$" },
+              "district": { "type": "string", "minLength": 1, "maxLength": 100 }
+            }
+          },
+          {
+            "title": "invite",
+            "description": "Issue a seven-day invitation bound to an email address.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "email", "role", "inventory", "pack"],
+            "properties": {
+              "action": { "const": "invite" },
+              "email": { "type": "string", "format": "email", "maxLength": 254 },
+              "role": { "type": "string", "enum": ["employee", "manager"] },
+              "inventory": { "type": "boolean" },
+              "pack": { "type": "boolean" }
+            }
+          },
+          {
+            "title": "update",
+            "description": "Replace a non-owner member role and permissions using the user ID.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id", "role", "inventory", "pack"],
+            "properties": {
+              "action": { "const": "update" },
+              "id": { "type": "string", "format": "uuid" },
+              "role": { "type": "string", "enum": ["employee", "manager"] },
+              "inventory": { "type": "boolean" },
+              "pack": { "type": "boolean" }
+            }
+          },
+          {
+            "title": "remove",
+            "description": "Remove a non-owner member by user ID.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id"],
+            "properties": { "action": { "const": "remove" }, "id": { "type": "string", "format": "uuid" } }
+          },
+          {
+            "title": "revoke",
+            "description": "Revoke a pending invitation using its invitation ID.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "id"],
+            "properties": { "action": { "const": "revoke" }, "id": { "type": "string", "format": "uuid" } }
+          }
+        ],
+        "examples": [
+          {
+            "action": "invite",
+            "email": "staff@example.com",
+            "role": "employee",
+            "inventory": false,
+            "pack": true
+          }
+        ]
+      },
+      "VendorFinanceCommand": {
+        "oneOf": [
+          {
+            "title": "account",
+            "description": "Owner registers an external account reference and the last four digits.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "holder", "providerRef", "lastFour"],
+            "properties": {
+              "action": { "const": "account" },
+              "holder": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "providerRef": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{3,99}$" },
+              "lastFour": { "type": "string", "pattern": "^[0-9]{4}$" }
+            }
+          },
+          {
+            "title": "verify",
+            "description": "Platform admin confirms an unverified payout account.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "accountId", "reason"],
+            "properties": {
+              "action": { "const": "verify" },
+              "accountId": { "type": "string", "format": "uuid" },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          },
+          {
+            "title": "rule",
+            "description": "Platform admin sets the rate for future deliveries. Percent rates use basis points. Fixed rates use LKR minor units.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "kind", "rate", "reason"],
+            "properties": {
+              "action": { "const": "rule" },
+              "kind": { "type": "string", "enum": ["percent"] },
+              "rate": { "type": "integer", "minimum": 0, "maximum": 10000 },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          },
+          {
+            "title": "rule",
+            "description": "Platform admin sets a fixed commission in LKR minor units, capped at the gross earning.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "kind", "rate", "reason"],
+            "properties": {
+              "action": { "const": "rule" },
+              "kind": { "type": "string", "enum": ["fixed"] },
+              "rate": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          },
+          {
+            "title": "adjust",
+            "description": "Platform admin sets a fee up to the gross amount for an order outside a payout.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "orderId", "feeMinor", "reason"],
+            "properties": {
+              "action": { "const": "adjust" },
+              "orderId": { "type": "string", "format": "uuid" },
+              "feeMinor": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          },
+          {
+            "title": "request",
+            "description": "Owner requests a verified account payout from the inclusive UTC start date. Weekly covers seven days. Monthly starts on day one of a calendar month.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "accountId", "start", "cadence", "reason"],
+            "properties": {
+              "action": { "const": "request" },
+              "accountId": { "type": "string", "format": "uuid" },
+              "start": { "type": "string", "format": "date" },
+              "cadence": { "type": "string", "enum": ["weekly", "monthly"] },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          },
+          {
+            "title": "decide",
+            "description": "Platform admin approves or rejects pending payouts and may fail approved payouts. Rejection or failure releases the earnings.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "payoutId", "status", "reason"],
+            "properties": {
+              "action": { "const": "decide" },
+              "payoutId": { "type": "string", "format": "uuid" },
+              "status": { "type": "string", "enum": ["approved", "rejected", "failed"] },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "reference": { "type": "string", "minLength": 1, "maxLength": 120 }
+            }
+          },
+          {
+            "title": "decide",
+            "description": "Platform admin records an externally completed payment on an approved payout. A unique reference is required.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "payoutId", "status", "reason", "reference"],
+            "properties": {
+              "action": { "const": "decide" },
+              "payoutId": { "type": "string", "format": "uuid" },
+              "status": { "type": "string", "enum": ["paid"] },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+              "reference": { "type": "string", "minLength": 1, "maxLength": 120 }
+            }
+          }
+        ],
+        "examples": [
+          { "action": "rule", "kind": "percent", "rate": 1000, "reason": "Approved 10% commission" },
+          {
+            "action": "request",
+            "accountId": "e15abddd-4af6-426f-b77c-fc26982253bc",
+            "start": "2026-12-01",
+            "cadence": "monthly",
+            "reason": "Monthly settlement"
+          }
         ]
       }
     }

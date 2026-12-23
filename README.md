@@ -42,7 +42,11 @@ Set `DEMO_PASSWORD` in your development shell to a password of at least 12 chara
 
 Rerunning the seed preserves existing prices, stock and account passwords. The seed command is disabled when `NODE_ENV=production`. Customers can register in their app. For staff accounts, set `PROVISION_PASSWORD` in the operator's shell and run `npm run user:create -- <admin|shop|rider> <email> "<name>"`.
 
-Shop owners can also apply through **Create account** on the shop login page. Admins review the owner's details, shop name, and pickup address under **Partner shops → Pending shop applications**. Approval activates the account and creates the linked shop. Applicants can check their status by logging in with the email and password they submitted. Admins can still link an existing active shop manager manually.
+For assisted account recovery, follow the [operator procedure](docs/ARCHITECTURE.md#assisted-account-recovery).
+
+Shop owners can apply through **Create account** on the shop login page. Provide private document references for identity, business registration, address and payout details. Admins review the application under **Partner shops → Shop applications** and verify each document before approval. Approval activates the account and creates the linked shop. After rejection, an admin can reopen the application so the owner can submit a revised version.
+
+See the [requirements draft](docs/REQUIREMENTS_VENDOR_ADMIN_DELIVERY.md) for proposed policies and the [API reference](docs/openapi.json) for current request fields, permissions and responses.
 
 ### Mobile apps
 

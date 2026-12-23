@@ -21,3 +21,9 @@ Run migrations with a schema-management account using `MIGRATION_DATABASE_URL`. 
 Before a pilot, validate the chosen locations and fees, staff and customer account recovery, data retention and deletion workflows, platform builds on physical devices, backup restore, migration recovery, and monitoring ownership. Measure normal checkout and database lock behavior using representative data and agree on performance and recovery targets with operations. Keep demo records in the development database and use a separate database for the pilot.
 
 Each migration creates MySQL tables individually. Keep a pre-release backup and test restoration. MySQL DDL can commit independently, so recover a failed migration by inspecting the recorded version and schema before continuing. Use compatible schema changes and a rehearsed rollback or forward fix when an API or mobile client version is already in use.
+
+### Assisted account recovery
+
+An authorized operator can reset the password of an active customer or staff account. Verify the requester through an approved channel before using the command. If identity cannot be verified, refer the request to the support owner. Record the operator, account identifier, timestamp and outcome in the restricted support record.
+
+With the API built and the intended database selected, set `RESET_PASSWORD` in the operator's process environment using a secure input method and run `npm run user:reset-password -- <account-email>`. Use a unique, strong password and agree with the account owner on secure handling. Clear the environment variable after use. The command revokes existing sessions in the same transaction as the password update. Confirm that the account owner can sign in.

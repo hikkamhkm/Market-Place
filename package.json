@@ -17,6 +17,7 @@
     "db:migrate": "node --env-file-if-exists=.env backend/database/tasks.mjs migrate",
     "db:seed": "node --env-file-if-exists=.env backend/database/tasks.mjs seed",
     "user:create": "node --env-file-if-exists=.env backend/database/provision-user.mjs",
+    "user:reset-password": "node --env-file-if-exists=.env backend/database/reset-password.mjs",
     "test:api": "npm run build:api && node --env-file-if-exists=.env --test --test-concurrency=1 backend/api/test/*.test.mjs",
     "test:ui": "node --env-file-if-exists=.env --test --test-concurrency=1 test-ui/*.test.mjs",
     "lint": "eslint .",

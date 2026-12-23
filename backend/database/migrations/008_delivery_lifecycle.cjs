@@ -1,5 +1,3 @@
-const { randomUUID } = require('node:crypto');
-
 exports.up = async (db) => {
   await db.raw("ALTER TABLE orders MODIFY status ENUM('placed','packing','ready','picked_up','out_for_delivery','delivered','cancelled','delivery_failed','returned') NOT NULL");
   await db.raw("ALTER TABLE order_events MODIFY status ENUM('placed','packing','ready','picked_up','out_for_delivery','delivered','cancelled','delivery_failed','returned') NOT NULL");

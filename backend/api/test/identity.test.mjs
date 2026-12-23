@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { integration } from './support.mjs';
+import { resetPassword } from '../dist/identity/identity.js';
 
 test('MySQL identity supports registration, mobile and browser sessions, expiry, and sign out', async (t) => {
   const { db, request, origin, cleanup } = await integration(t);
@@ -41,4 +42,18 @@ test('MySQL identity supports registration, mobile and browser sessions, expiry,
   assert.equal((await request('/auth/logout', { method: 'POST', headers: { cookie } })).status, 403);
   assert.equal((await request('/auth/logout', { method: 'POST', headers: { cookie, Origin: origin } })).status, 204);
   assert.equal((await request('/auth/me', { headers: { cookie } })).status, 401);
+
+  const beforeReset = await request('/auth/login', {
+    method: 'POST', body: { ...webLogin, client: 'mobile' },
+  });
+  assert.equal(beforeReset.status, 200);
+  const password = randomUUID();
+  await resetPassword(db, { email: account.email.toUpperCase(), password });
+  assert.equal((await request('/auth/me', { token: beforeReset.data.token })).status, 401);
+  assert.equal((await request('/auth/login', {
+    method: 'POST', body: { ...webLogin, client: 'mobile' },
+  })).status, 401);
+  assert.equal((await request('/auth/login', {
+    method: 'POST', body: { ...webLogin, password, client: 'mobile' },
+  })).status, 200);
 });
