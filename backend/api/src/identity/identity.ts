@@ -1,4 +1,6 @@
 import { auditContext, authorizeAdmin, scopeOf, notify } from '../admin/access.js';
+import { acceptInvite } from '../vendors/routes.js';
+import { latest, snapshot, submission } from '../vendors/applications.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Router, type Request, type RequestHandler, type Response } from 'express';
 import type { Knex } from 'knex';
@@ -159,16 +161,50 @@ export function identityRoutes(db: Knex, options: SessionOptions) {
     res.status(201).json({ user });
   });
 
+  router.post('/accept-staff', throttle(10), async (req,res)=>{
+    enforceBrowserOrigin(req,options);
+    const {token,...data} = createUserInput.extend({token:z.string().regex(/^[A-Za-z0-9_-]{43}$/)}).parse(req.body);
+    await db.transaction(async tx=>{
+      const existing = await tx<UserRow>('users').where({email:data.email}).first();
+      if (existing && (existing.role!=='shop' || !existing.active || !await verifyPassword(data.password,existing.password_hash))) {
+        throw new HttpError(403,'ACCOUNT_UNAVAILABLE','Use the invited shop account and its password.');
+      }
+      const user = existing ?? await createUser(tx,data,'shop');
+      await acceptInvite(tx,token,data.email,user.id);
+    });
+    res.sendStatus(204);
+  });
+
+  router.post('/resubmit-shop',throttle(10),async(req,res)=>{
+    enforceBrowserOrigin(req,options);
+    const data = z.strictObject({email,password:z.string().max(128),...submission}).parse(req.body);
+    const user = await db<UserRow>('users').where({email:data.email,role:'shop'}).first();
+    if (!user || !await verifyPassword(data.password,user.password_hash)) {
+      throw new HttpError(403,'ACCOUNT_UNAVAILABLE','Check your application credentials.');
+    }
+    await db.transaction(async tx=>{
+      const user_id = user.id;
+      const application = await tx('shop_applications').where({user_id}).forUpdate().first();
+      const version = await latest(tx,user_id);
+      const reopened = await tx('approval_decisions').where({user_id,version,decision:'reopened'}).first();
+      if (application?.status!=='rejected' || !reopened) throw new HttpError(409,'NOT_REOPENED','Wait for the admin to reopen this application.');
+      await snapshot(tx,user_id,version+1,data);
+      await tx('shop_applications').where({user_id}).update({status:'pending',shop_name:data.shopName,
+        pickup_address:data.pickupAddress,submitted_at:new Date(),reviewed_at:null,reviewed_by:null});
+      await tx('users').where({id:user_id}).update({vendor_status:'pending',vendor_status_reason:null});
+      await notify(tx,user_id,'Revised application received.');
+    });
+    res.sendStatus(204);
+  });
+
   router.post('/shop-applications', throttle(10), async (req, res) => {
     enforceBrowserOrigin(req, options);
-    const { shopName, pickupAddress, ...details } = createUserInput.extend({
-      shopName: z.string().trim().min(1).max(120),
-      pickupAddress: z.string().trim().min(1).max(300),
-    }).parse(req.body);
+    const { shopName, pickupAddress, documents, ...details } = createUserInput.extend(submission).parse(req.body);
     await db.transaction(async (tx) => {
       const owner = await createUser(tx, details, 'shop', false);
       await notify(tx, owner.id, 'Shop application received.');
       await tx('shop_applications').insert({ user_id: owner.id, shop_name: shopName, pickup_address: pickupAddress });
+      await snapshot(tx,owner.id,1,{shopName,pickupAddress,documents});
       await tx('users').where({ id: owner.id }).update({ vendor_status: 'pending' });
     });
     res.status(201).json({ status: 'pending' });

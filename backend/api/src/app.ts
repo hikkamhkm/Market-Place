@@ -1,3 +1,4 @@
+import { vendorRoutes } from './vendors/routes.js';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import type { Knex } from 'knex';
@@ -36,6 +37,7 @@ export function createApp(db: Knex, options: {
 
   app.use('/api/v1/auth', identityRoutes(db, options));
   const signedIn = requireSession(db, options);
+  app.use('/api/v1', vendorRoutes(db, signedIn));
   app.use('/api/v1', catalogRoutes(db, signedIn));
   app.use('/api/v1', orderRoutes(db, signedIn));
   app.use('/api/v1', adminControlRoutes(db, signedIn));

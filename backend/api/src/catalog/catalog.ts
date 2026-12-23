@@ -1,3 +1,4 @@
+import { latest, requireVerified, verification, versionInput } from '../vendors/applications.js';
 import { notify } from '../admin/access.js';
 import { randomUUID } from 'node:crypto';
 import { Router, type RequestHandler } from 'express';
@@ -92,10 +93,13 @@ function listingView(row: Listing, privateView: boolean) {
   };
 }
 
-export async function managesLocation(db: Knex, actor: Actor, location: LocationRow) {
+export async function managesLocation(db: Knex, actor: Actor, location: LocationRow, operation: 'inventory'|'pack'|'cancel'='inventory') {
   if (actor.role === 'admin') return location.kind === 'warehouse';
   if (actor.role !== 'shop' || location.kind !== 'shop') return false;
-  return Boolean(await db('location_memberships').where({ location_id: location.id, user_id: actor.id }).first());
+  const member = await db('location_memberships').where({ location_id: location.id, user_id: actor.id }).first();
+  if (!member || !location.active) return false;
+  if (operation==='inventory') return Boolean(member.can_inventory);
+  return Boolean(member.can_pack) && (operation!=='cancel' || member.staff_role!=='employee');
 }
 
 async function managedLocation(db: Knex, actor: Actor, id: string) {
@@ -156,7 +160,8 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     if (kind) query.where('locations.kind', kind);
     if (actor.role === 'shop') {
       query.join('location_memberships as membership', 'membership.location_id', 'locations.id')
-        .where('membership.user_id', actor.id).where('locations.kind', 'shop');
+        .where('membership.user_id', actor.id).where('locations.kind', 'shop')
+        .where('locations.active',true).where('membership.can_inventory',true);
     }
     const rows = await query.orderBy('locations.name').orderBy('locations.id').limit(limit + 1).offset((page - 1) * limit);
     res.json(pageResult(rows.map((row) => ({
@@ -278,7 +283,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     const { page, limit } = pagination.parse(req.query);
     const rows = await db('shop_applications as application')
       .join('users as owner', 'owner.id', 'application.user_id')
-      .where('application.status', 'pending')
+      .where('application.status', z.enum(['pending','rejected','approved']).default('pending').parse(req.query.status))
       .select('application.user_id as id', 'owner.name', 'owner.email', 'application.shop_name as shopName',
         'application.pickup_address as pickupAddress')
       .orderBy('application.submitted_at').orderBy('application.user_id')
@@ -286,23 +291,62 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     res.json(pageResult(rows, page, limit));
   });
 
+  router.get('/admin/shop-applications/:id/history',signedIn,async(req,res)=>{
+    requireRole(currentActor(res),'admin');
+    const user_id=uuid.parse(req.params.id);
+    const versions=await db('application_versions').where({user_id}).orderBy('version','desc');
+    const documents=await db('verification_documents').where({user_id});
+    const decisions=await db('approval_decisions').where({user_id}).orderBy('id','desc');
+    res.json({versions,documents,decisions});
+  });
+
+  router.post('/admin/shop-applications/:id/verify',signedIn,async(req,res)=>{
+    const actor=currentActor(res);
+    requireRole(actor,'admin');
+    const user_id=uuid.parse(req.params.id);
+    const {version,kind,status}=verification.parse(req.body);
+    await db.transaction(async tx=>{
+      const app=await tx('shop_applications').where({user_id}).forUpdate().first();
+      if (app?.status!=='pending' || version!==await latest(tx,user_id)) throw new HttpError(409,'STALE','Refresh this application.');
+      const target=tx('verification_documents').where({user_id,version,kind});
+      if (status==='verified') target.where(q=>q.whereNull('expires_on').orWhere('expires_on','>=',new Date().toISOString().slice(0,10)));
+      const changed=await target.update({status,checked_by:actor.id,checked_at:new Date()});
+      if (!changed) throw new HttpError(409,'INVALID_DOCUMENT','Missing or expired document.');
+      await recordAdminAudit(tx,actor.id,{action:'document_'+status,entityType:'vendor',entityId:user_id,details:{kind,version}});
+    });
+    res.sendStatus(204);
+  });
+
   router.post('/admin/shop-applications/:id/review', signedIn, async (req, res) => {
     const actor = currentActor(res);
     requireRole(actor, 'admin');
     const id = uuid.parse(req.params.id);
-    const { decision, reason } = z.strictObject({ reason: z.string().trim().min(1).max(500), decision: z.enum(['approved', 'rejected']) }).parse(req.body);
+    const { decision, reason, version } = z.strictObject({version:versionInput, reason: z.string().trim().min(1).max(500), decision: z.enum(['approved', 'rejected','reopened']) }).parse(req.body);
     await db.transaction(async (tx) => {
       const application = await tx('shop_applications').where({ user_id: id }).forUpdate().first();
       if (!application) throw new HttpError(404, 'APPLICATION_NOT_FOUND', 'Shop application not found.');
+      if (version!==await latest(tx,id)) throw new HttpError(409,'STALE','Refresh this application.');
+      const review={user_id:id,version,reviewer_id:actor.id,decision,reason};
+      if (decision==='reopened') {
+        if (application.status!=='rejected') throw new HttpError(409,'NOT_REJECTED','Only rejected applications may be reopened.');
+        if (await tx('approval_decisions').where({user_id:id,version,decision}).first()) return;
+        await tx('approval_decisions').insert(review);
+        await tx('users').where({id}).update({vendor_status_reason:'You can now resubmit. '+reason.slice(0,460)});
+        await recordAdminAudit(tx,actor.id,{action:'application_reopened',entityType:'vendor',entityId:id,reason});
+        return;
+      }
       if (application.status !== 'pending') {
         if (application.status === decision) return;
         throw new HttpError(409, 'APPLICATION_REVIEWED', 'This application has already been reviewed.');
       }
+      await tx('approval_decisions').insert(review);
       if (decision === 'approved') {
+        await requireVerified(tx,id,version);
         const location = {
           id: randomUUID(), kind: 'shop', name: application.shop_name, pickup_address: application.pickup_address, active: true,
         };
         await tx('locations').insert(location);
+        await tx('vendor_profiles').insert({location_id:location.id,legal_name:location.name});
         await tx('location_memberships').insert({ location_id: location.id, user_id: id });
         await tx('users').where({ id, role: 'shop' }).update({ active: true, vendor_status: 'approved', vendor_status_reason: null, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
       } else {
@@ -326,6 +370,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
         id: randomUUID(), kind: 'shop', name: input.name, pickup_address: input.pickupAddress, active: true,
       };
       await tx('locations').insert(row);
+      await tx('vendor_profiles').insert({location_id:row.id,legal_name:row.name});
       await tx('location_memberships').insert({ location_id: row.id, user_id: manager.id });
       await tx('users').where({ id: manager.id }).update({ vendor_status: 'approved' });
       await recordAdminAudit(tx, currentActor(res).id, { action: 'shop_created', entityType: 'shop', entityId: row.id, details: { managerId: manager.id } });
@@ -373,7 +418,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     await db.transaction(async (tx) => {
       const location = await tx<LocationRow>('locations').where({ id: locationId, kind: 'shop' }).first();
       if (!location) throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Shop not found.');
-      const member = await tx('location_memberships').where({ location_id: locationId }).first('user_id');
+      const member = await tx('location_memberships').where({ location_id: locationId, staff_role:'owner' }).first('user_id');
       if (!member) throw new HttpError(409, 'SHOP_OWNER_MISSING', 'Shop owner not found.');
       await tx('users').where({ id: member.user_id, role: 'shop' }).update({ active: false, vendor_status: 'suspended', vendor_status_reason: reason, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
       await tx('locations').where({ id: locationId }).update({ active: false });
@@ -391,7 +436,7 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     await db.transaction(async (tx) => {
       const location = await tx<LocationRow>('locations').where({ id: locationId, kind: 'shop' }).first();
       if (!location) throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Shop not found.');
-      const member = await tx('location_memberships').where({ location_id: locationId }).first('user_id');
+      const member = await tx('location_memberships').where({ location_id: locationId, staff_role:'owner' }).first('user_id');
       if (!member) throw new HttpError(409, 'SHOP_OWNER_MISSING', 'Shop owner not found.');
       await tx('users').where({ id: member.user_id, role: 'shop' }).update({ active: true, vendor_status: 'approved', vendor_status_reason: null, vendor_status_changed_by: actor.id, vendor_status_changed_at: new Date() });
       await tx('locations').where({ id: locationId }).update({ active: true });

@@ -32,9 +32,9 @@ function scopedOrders(db: Knex, actor: Actor) {
   if (actor.role === 'customer') orders.where('orders.customer_id', actor.id);
   if (actor.role === 'rider') orders.where('assignments.rider_id', actor.id);
   if (actor.role === 'shop') {
-    orders.where('locations.kind', 'shop').whereExists(
+    orders.where('locations.kind', 'shop').where('locations.active',true).whereExists(
       db('location_memberships').select(db.raw('1')).whereRaw('location_memberships.location_id = orders.location_id')
-        .where('user_id', actor.id),
+        .where('user_id', actor.id).where('can_pack',true),
     );
   }
   return orders;
@@ -57,6 +57,8 @@ async function details(db: Knex, actor: Actor, id: string) {
   const rows = await db<ItemRow>('order_items').where({ order_id: id }).orderBy('name').orderBy('product_id');
   const history = await db<EventRow>('order_events').where({ order_id: id }).orderBy('sequence').limit(250);
   const attempts = await db<DeliveryAttemptRow>('delivery_attempts').where({ order_id: id }).orderBy('attempt_number');
+  const membership = actor.role==='shop' ? await db('location_memberships')
+    .where({user_id:actor.id,location_id:order.location_id}).first('staff_role') : undefined;
   const ids = attempts.map(a=>a.id);
   const settlement = await db('delivery_settlements').where({order_id:id}).first();
   const results = await db('delivery_attempt_items').whereIn('attempt_id',ids);
@@ -65,6 +67,7 @@ async function details(db: Knex, actor: Actor, id: string) {
     || (actor.role === 'rider' && !['delivered', 'cancelled', 'returned'].includes(order.status));
   return {
     ...summary(order, actor), pickupAddress: actor.role === 'customer' ? undefined : order.pickup_address,
+    ...(actor.role==='shop' && {canCancel:membership?.staff_role==='manager' || membership?.staff_role==='owner'}),
     ...(showContact && { deliveryAddress: order.delivery_address, contactPhone: order.contact_phone }),
     items: rows.map((item) => ({
       productId: item.product_id, name: item.name, unit: item.unit, quantity: item.quantity, priceMinor: item.price_minor,

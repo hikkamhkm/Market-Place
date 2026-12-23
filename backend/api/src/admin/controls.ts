@@ -46,7 +46,8 @@ export function adminControlRoutes(db: Knex, signedIn: RequestHandler) {
     const actor = currentActor(res);
     requireRole(actor,'admin','shop');
     const query = db('locations as l').where('l.kind','shop').select('l.name','l.id');
-    if (actor.role === 'shop') query.join('location_memberships as m','m.location_id','l.id').where('m.user_id',actor.id);
+    if (actor.role === 'shop') query.join('location_memberships as m','m.location_id','l.id')
+      .where('m.user_id',actor.id).where('m.staff_role','owner');
     const totals = db('orders as o').leftJoin('order_events as e',function(){
       this.on('e.order_id','o.id').andOnVal('e.action','=','cancel');
     }).leftJoin('users as u','u.id','e.actor_id').where('o.created_at','>=',new Date(Date.now()-30*86400000))

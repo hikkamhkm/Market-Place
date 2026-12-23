@@ -86,6 +86,7 @@ export interface OrderSummary {
 }
 
 export interface Order extends OrderSummary {
+  canCancel?: boolean;
   settlement?: {collectedMinor:number;creditMinor:number;resolution:string;replacementId?:string};
   deliveryAttempts?: {
     at:string; attemptNumber:number; outcome:string; recipientName?:string; notes?:string;

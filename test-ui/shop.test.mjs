@@ -28,6 +28,9 @@ test('shop dashboard exposes its own stock and packing queue without dispatch co
   await outsider.getByText('No orders in this queue.', { exact: true }).waitFor();
   await outsider.getByRole('button', { name: 'Inventory', exact: true }).click();
   await outsider.getByText('No inventory location is assigned.', { exact: true }).waitFor();
+  await outsider.getByRole('button', { name: 'Vendor accounts', exact: true }).click();
+  await outsider.getByText('No owner accounts available.', { exact: false }).waitFor();
+  assert.equal(await outsider.getByRole('combobox', { name: 'Shop', exact: true }).count(), 0);
 
   const page = await signIn(manager.email);
   await page.getByRole('button', { name: new RegExp(created.data.order.id.slice(0, 8)) }).click();
@@ -47,7 +50,11 @@ test('shop dashboard exposes its own stock and packing queue without dispatch co
   await page.getByText('This dashboard requires an admin account.', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Partner shops', exact: true }).count(), 0);
   await page.getByRole('link', { name: 'Open Shop Owner Dashboard', exact: true }).click();
-  await page.getByRole('heading', { name: 'Shop Owner Dashboard', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Packing queue', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Vendor accounts', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Shop', exact: true }).waitFor();
+  await page.getByText('Business profile and staff', { exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Manage stock, products and pricing' }).first().waitFor();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await page.getByRole('button', { name: 'Log in', exact: true }).waitFor();
 });

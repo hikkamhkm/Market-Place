@@ -23,6 +23,13 @@ export async function orderFixture(t, kind = 'warehouse', stock = 2, options) {
     for (const table of ['order_events', 'delivery_assignments', 'order_items']) {
       await db(table).whereIn('order_id', orders.clone()).delete();
     }
+    const payouts = db('vendor_payouts').where({location_id:locationId}).select('id');
+    await db('payout_events').whereIn('payout_id',payouts.clone()).delete();
+    await db('payout_items').whereIn('payout_id',payouts.clone()).delete();
+    await db('commission_adjustments').whereIn('order_id',orders.clone()).delete();
+    for (const table of ['vendor_earnings','vendor_payouts','commission_rules','payout_accounts']) {
+      await db(table).where({location_id:locationId}).delete();
+    }
     await db('orders').where({ location_id: locationId }).delete();
     await db('inventory_events').where({ location_id: locationId }).delete();
     await db('location_products').where({ location_id: locationId }).delete();

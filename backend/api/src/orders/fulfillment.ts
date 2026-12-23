@@ -1,3 +1,4 @@
+import { earn } from '../vendors/finance.js';
 import { notify, openIssue } from '../admin/access.js';
 import crypto from 'node:crypto';
 import type { OrderAction, OrderStatus } from '@grocery/shared';
@@ -41,7 +42,7 @@ async function authorizeAction(db: Knex, actor: Actor, order: OrderRow, assignme
   requireRole(actor, 'admin', 'shop');
   if (action.name === 'cancel' && actor.role === 'admin') return;
   const location = await db<LocationRow>('locations').where({ id: order.location_id }).first();
-  if (!location || !(await managesLocation(db, actor, location))) missingOrder();
+  if (!location || !(await managesLocation(db, actor, location, action.name==='cancel'?'cancel':'pack'))) missingOrder();
 }
 
 async function changeStock(tx: Knex.Transaction, orderId: string, action: Action) {
@@ -133,6 +134,7 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
         }
         const partial = results.some(item=>item.returnedQuantity>0);
         if (partial && action.collectedMinor === undefined) throw new HttpError(422,'CASH_REQUIRED','Confirm the adjusted cash amount.');
+        await earn(tx,order,credit);
         await tx('delivery_settlements').insert({order_id:id,credit_minor:credit,collected_minor:expected,resolution:partial?'pending':'full'});
         if (partial) await openIssue(tx,actor.id,'order',id,'Partial return','Inspect returned stock and confirm a deduction or replacement.');
       } else if (Number(attempt?.count) >= 1) {

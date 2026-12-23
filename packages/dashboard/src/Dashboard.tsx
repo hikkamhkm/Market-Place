@@ -1,3 +1,5 @@
+import { AccountOptions, DocumentFields, Review, applicationBody } from './Applications';
+import { VendorAccounts } from './VendorAccounts';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ApiError, createApi, formatLkr, orderStatuses, statusLabels,
@@ -7,7 +9,7 @@ import {
 import './dashboard.css';
 
 type StaffRole = 'admin' | 'shop';
-type Tab = 'orders' | 'inventory' | 'shops' | 'areas' | 'controls';
+type Tab = 'orders' | 'inventory' | 'shops' | 'areas' | 'controls' | 'accounts';
 const api = createApi();
 
 const portals = {
@@ -28,9 +30,11 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'shops', label: 'Partner shops' },
   { id: 'areas', label: 'Delivery areas' },
   { id: 'controls', label: 'Admin controls' },
+  { id: 'accounts', label: 'Vendor accounts' },
 ];
 
 const sectionDescriptions: Record<Tab, string> = {
+  accounts:'Manage shop details, staff, commission and payouts.',
   orders: 'Review orders and move them through packing and pickup.',
   inventory: 'Review availability, update prices, and adjust stock.',
   shops: 'Manage the partner shops customers can order from.',
@@ -120,7 +124,7 @@ function Login({ role, onSignIn }: { role: StaffRole; onSignIn: (user: User) => 
     setError('');
     try {
       if (applying) {
-        await api('/auth/shop-applications', { method: 'POST', body: Object.fromEntries(data) });
+        await api('/auth/shop-applications', { method: 'POST', body: {...applicationBody(data),name:data.get('name')} });
         setNotice('Application sent. You can log in once an admin approves your shop.');
         setApplying(false);
         return;
@@ -140,7 +144,7 @@ function Login({ role, onSignIn }: { role: StaffRole; onSignIn: (user: User) => 
     }
   }
 
-  return <form key={String(applying)} className="login-form panel" onSubmit={submit}>
+  return <div><form key={String(applying)} className="login-form panel" onSubmit={submit}>
       <div className="form-heading">
         <h2>{applying ? 'Create a shop owner account' : 'Log in'}</h2>
         {applying && <p>Submit your shop details for admin review.</p>}
@@ -158,6 +162,7 @@ function Login({ role, onSignIn }: { role: StaffRole; onSignIn: (user: User) => 
         <legend>Shop details</legend>
         <label>Shop name<input name="shopName" autoComplete="organization" maxLength={120} required /></label>
         <label>Pickup address<input name="pickupAddress" autoComplete="street-address" maxLength={300} required /></label>
+        <DocumentFields />
       </fieldset>}
       <Feedback error={error} notice={notice} />
       <button type="submit" disabled={busy}>{busy ? 'Please wait…' : applying ? 'Submit application' : 'Log in'}</button>
@@ -166,7 +171,8 @@ function Login({ role, onSignIn }: { role: StaffRole; onSignIn: (user: User) => 
         setNotice('');
         setApplying(!applying);
       }}>{applying ? 'Back to log in' : 'Create account'}</button>}
-    </form>;
+    </form>
+    {role==='shop' && !applying && <AccountOptions />}</div>;
 }
 
 export function Dashboard({ role }: { role: StaffRole }) {
@@ -175,7 +181,7 @@ export function Dashboard({ role }: { role: StaffRole }) {
   const [requestedTab, setTab] = useState<Tab>('orders');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
-  const access:Record<string,string[]> = {vendor:['shops'],catalog:['inventory'],delivery:['orders','areas'],audit:['controls'],shop:['orders','inventory']};
+  const access:Record<string,string[]> = {vendor:['shops'],catalog:['inventory'],delivery:['orders','areas'],audit:['controls'],shop:['orders','inventory','accounts']};
   const permitted = access[role==='shop'?'shop':scope];
   const allowedTabs = tabs.filter(item=>!permitted || permitted.includes(item.id));
   const tab = allowedTabs.find(t=>t.id===requestedTab)?.id ?? allowedTabs[0]!.id;
@@ -259,6 +265,7 @@ export function Dashboard({ role }: { role: StaffRole }) {
         <button className="secondary" onClick={() => setTab('shops')}>Review applications</button>
       </div>}
       {tab === 'orders' && <Orders role={role} />}
+      {tab === 'accounts' && <VendorAccounts admin={role==='admin'} />}
       {tab === 'inventory' && <Inventory role={role} />}
       {role === 'admin' && tab === 'shops' && <Shops />}
       {role === 'admin' && tab === 'areas' && <Areas />}
@@ -368,7 +375,7 @@ function OrderDetail({ id, role, revision, refresh }: { id: string; role: StaffR
   const assignable = role === 'admin' && order && ['placed', 'packing', 'ready', 'delivery_failed'].includes(order.status);
   const riders = useResource<Page<Rider>>(assignable ? `/admin/riders?page=${riderPage}` : null);
   const canPack = order && order.location.kind === (role === 'admin' ? 'warehouse' : 'shop');
-  const cancelable = order && ['placed', 'packing', 'ready'].includes(order.status);
+  const cancelable = order && (role==='admin' || order.canCancel) && ['placed', 'packing', 'ready'].includes(order.status);
   const action = (name: string, body: object, message: string) => change.change(async () => {
     const fingerprint = JSON.stringify([name, body]);
     const key = keys.current.get(fingerprint) ?? crypto.randomUUID();
@@ -569,36 +576,20 @@ function ShopApplications({ onReviewed }: { onReviewed: () => void }) {
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
-  const applications = useResource<Page<ShopApplication>>(`/admin/shop-applications?page=${page}`, revision);
-  const change = useChange(() => {
-    setPage(1);
-    refresh();
-    onReviewed();
-  });
+  const [status,setStatus]=useState('pending');
+  const applications = useResource<Page<ShopApplication>>(`/admin/shop-applications?page=${page}&status=${status}`, revision);
+  const [message,setMessage]=useState('');
 
-  return <Panel title="Pending shop applications" action={<button className="secondary" onClick={refresh}>Refresh applications</button>}>
+  return <Panel title="Shop applications" action={<button className="secondary" onClick={refresh}>Refresh applications</button>}>
+    <label>Application status<select value={status} onChange={e=>{setStatus(e.target.value);setPage(1);setMessage('');}}>
+      <option>pending</option><option>approved</option><option>rejected</option></select></label>
+    <Feedback notice={message} />
     <Loading {...applications} />
-    <Feedback error={change.error} notice={change.notice} />
-    {applications.data?.items.length === 0 && <p className="empty">No pending applications on this page.</p>}
+    {applications.data?.items.length === 0 && <p className="empty">No {status} applications on this page.</p>}
     <ul className="application-list">{applications.data?.items.map((application) => <li key={application.id} className="application-row">
       <div><strong>{application.shopName}</strong><small>{application.pickupAddress}</small></div>
       <div><span>{application.name}</span><small>{application.email}</small></div>
-      <div className="actions">
-        <button disabled={change.busy} onClick={() => {
-          const reason = window.prompt('Approval reason after verification?');
-          if (!reason?.trim()) return;
-          void change.change(() => api(`/admin/shop-applications/${application.id}/review`, {
-            method: 'POST', body: { reason, decision: 'approved' },
-          }), 'Shop owner approved.');
-        }}>Approve</button>
-        <button className="secondary danger" disabled={change.busy} onClick={() => {
-          const reason = window.prompt('Why was this application declined? Include how to correct it.');
-          if (!reason?.trim()) return;
-          void change.change(() => api(`/admin/shop-applications/${application.id}/review`, {
-            method: 'POST', body: { reason, decision: 'rejected' },
-          }), 'Application declined.');
-        }}>Decline</button>
-      </div>
+      <Review id={application.id} status={status} done={notice=>{setMessage(notice);setPage(1);refresh();onReviewed();}} />
     </li>)}</ul>
     <Pagination result={applications.data} page={page} move={setPage} />
   </Panel>;

@@ -14,6 +14,7 @@ test('shop owners apply, stay inactive during review, and receive their shop aft
   await db('users').where({ id: admin.id }).update({ password_hash: await hashPassword(password) });
 
   const draft = {
+    documents:Object.fromEntries(['identity','registration','address','payout'].map(kind=>[kind,{ref:'test_'+kind}])),
     name: 'New shop owner', email: `${randomUUID()}@example.test`, password,
     shopName: `Test shop ${randomUUID()}`, pickupAddress: '15 Market Road',
   };
@@ -38,6 +39,7 @@ test('shop owners apply, stay inactive during review, and receive their shop aft
     ['Owner name', draft.name], ['Shop name', draft.shopName], ['Pickup address', draft.pickupAddress],
     ['Email address', draft.email], ['Password', password],
   ]) await shopPage.getByLabel(label).fill(value);
+  for(const [kind,doc] of Object.entries(draft.documents)) await shopPage.getByLabel(kind+' reference').fill(doc.ref);
   await shopPage.getByRole('button', { name: 'Submit application' }).click();
   await shopPage.getByText(/Application sent/).waitFor();
 
@@ -51,7 +53,7 @@ test('shop owners apply, stay inactive during review, and receive their shop aft
 
   const owner = await db('users').where({ email: draft.email }).first();
   const review = `/admin/shop-applications/${owner.id}/review`;
-  const approve = { method: 'POST', body: { decision: 'approved', reason:'Verified details' } };
+  const approve = { method: 'POST', body: { version:1,decision: 'approved', reason:'Verified details' } };
   assert.equal((await request('/admin/shop-applications', { token: outsider.token })).status, 403);
   assert.equal((await request(review, { ...approve, token: outsider.token })).status, 403);
   assert.equal((await request('/auth/shop-applications', {
@@ -67,12 +69,18 @@ test('shop owners apply, stay inactive during review, and receive their shop aft
   await logIn(adminPage, admin.email);
   await adminPage.getByRole('button', { name: 'Review applications' }).click();
   const row = adminPage.locator('li').filter({ hasText: draft.email });
+  await row.getByText('Review documents and history').click();
+  for (const kind of Object.keys(draft.documents)) {
+    await row.getByRole('button',{name:'Verify '+kind,exact:true}).click();
+    await row.getByText(new RegExp(kind+' .*verified')).waitFor();
+  }
   adminPage.once('dialog', dialog => dialog.accept('Verified details'));
   await row.getByRole('button', { name: 'Approve', exact: true }).click();
   await adminPage.getByText('Shop owner approved.', { exact: true }).waitFor();
   assert.equal((await request(review, { ...approve, token: admin.token })).status, 204);
   assert.equal((await db('location_memberships').where({ user_id: owner.id })).length, 1);
 
+  await adminPage.locator('li').filter({hasText:rejected.email}).getByText('Review documents and history').click();
   adminPage.once('dialog', (dialog) => dialog.accept('Please correct address'));
   await adminPage.locator('li').filter({ hasText: rejected.email }).getByRole('button', { name: 'Decline' }).click();
   await adminPage.getByText('Application declined.', { exact: true }).waitFor();
