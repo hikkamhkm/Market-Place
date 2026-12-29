@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
 import { readConfig } from './config.js';
 import { connectDatabase } from './database.js';
+import { startAlerts } from './admin/alerts.js';
 
 const config = readConfig();
 const database = connectDatabase(config.databaseUrl);
@@ -11,6 +12,7 @@ const app = createApp(database, {
   browserOrigin: config.browserOrigin,
   trustProxyHops: config.trustProxyHops,
 });
+const stopAlerts=startAlerts(database);
 const server = app.listen(config.port, config.host, () => {
   console.info(JSON.stringify({ event: 'api_listening', host: config.host, port: config.port }));
 });
@@ -25,6 +27,7 @@ const webServers = process.env.SERVE_MOBILE_WEB === 'true'
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
+    stopAlerts();
     for (const web of webServers) web.close();
     server.close(() => { void database.destroy(); });
   });

@@ -1,0 +1,104 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+import { orderFixture } from '../backend/api/test/order-fixtures.mjs';
+import { hashPassword } from '../backend/api/dist/identity/password.js';
+
+test('approved storefront appears in search and changing shops keeps separate baskets',async t=>{
+  const webRoot=fileURLToPath(new URL('../apps/customer-mobile/dist',import.meta.url));
+  const f=await orderFixture(t,'shop',5,{webRoot});
+  const {db,origin,productId}=f;
+  const depot=randomUUID();
+  await db('locations').insert({id:depot,name:'Test depot',kind:'warehouse',pickup_address:'Main Street'});
+  f.cleanup(async()=>{
+    await db('location_products').where({location_id:depot}).delete();
+    await db('locations').where({id:depot}).delete();
+  });
+  await db('location_products').insert({location_id:depot,product_id:productId,price_minor:29000,on_hand:2});
+  const password=randomUUID();
+  await db('users').whereIn('id',[f.manager.id,f.admin.id]).update({password_hash:await hashPassword(password)});
+  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
+  t.after(()=>browser.close());
+  const button=(page,name)=>page.getByRole('button',{name,exact:true});
+  async function login(role,user){
+    const p=await browser.newPage();
+    p.setDefaultTimeout(10000);
+    await p.goto(origin+'/'+role+'/');
+    await p.getByLabel('Email address').fill(user.email);
+    await p.getByLabel('Password').fill(password);
+    await button(p,'Log in').click();
+    await button(p,'Shop branding').click();
+    return p;
+  }
+  const vendor=await login('shop',f.manager);
+  await vendor.getByLabel('Shop slogan').fill('Fresh from our shop');
+  await vendor.getByLabel(/Search names/).fill('கடை');
+  await button(vendor,'Submit storefront for approval').click();
+  await vendor.getByText('Submitted for review.',{exact:true}).waitFor();
+  const admin=await login('admin',f.admin);
+  await admin.getByRole('combobox',{name:'Decision'}).selectOption('approved');
+  await admin.getByLabel('Reason for owner').fill('Reviewed storefront');
+  await button(admin,'Save branding decision').click();
+  await admin.getByText('Decision saved.',{exact:true}).waitFor();
+
+  const media=await mkdtemp(join(tmpdir(),'storefront-test-'));
+  const oldDirectory=process.env.MEDIA_DIR;
+  process.env.MEDIA_DIR=media;
+  f.cleanup(async()=>{
+    if(oldDirectory===undefined) delete process.env.MEDIA_DIR;
+    else process.env.MEDIA_DIR=oldDirectory;
+    await rm(media,{recursive:true,force:true});
+  });
+  await button(vendor,'Product listings').click();
+  await button(vendor,'New product').click();
+  await vendor.getByLabel('Product name').fill('Test greens');
+  await vendor.getByLabel('Unit or pack size').fill('250 g');
+  await vendor.getByLabel('Price (LKR)').fill('190');
+  await vendor.getByLabel('Opening stock').fill('6');
+  const buffer=await sharp({create:{width:720,height:720,channels:3,background:'#466414'}}).jpeg().toBuffer();
+  await vendor.getByLabel(/Actual product photos/).setInputFiles({name:'greens.jpg',mimeType:'image/jpeg',buffer});
+  const submitted=vendor.waitForResponse(r=>r.request().method()==='POST'&&r.url().endsWith('/products'));
+  await button(vendor,'Submit for approval').click();
+  assert.equal((await submitted).status(),201);
+  const {product_id:productIdNew,id:reviewId}=await db('product_reviews').where({location_id:f.locationId}).first();
+  f.cleanup(async()=>{
+    await db('inventory_events').where({product_id:productIdNew}).delete();
+    await db('location_products').where({product_id:productIdNew}).delete();
+    await db('products').where({id:productIdNew}).delete();
+  });
+  await vendor.getByText('Product sent for review.',{exact:true}).waitFor();
+  const imageUrl=origin+'/api/v1/product-photos/'+reviewId+'/1';
+  assert.equal((await fetch(imageUrl)).status,404);
+  await button(admin,'Product listings').click();
+  await admin.getByAltText('Main product photo').waitFor();
+  const decision=admin.waitForResponse(r=>r.url().endsWith('/'+reviewId+'/decision'));
+  await button(admin,'Approve and publish').click();
+  assert.equal((await decision).status(),204);
+
+  const p=await browser.newPage({viewport:{width:390,height:800}});
+  p.setDefaultTimeout(10000);
+  await p.goto(origin);
+  await button(p,'Add Test rice').click();
+  const photo=p.waitForResponse(imageUrl);
+  await button(p,'Partner shops').click();
+  await p.getByLabel('Choose a shop').fill('கடை');
+  await button(p,'Test shop').click();
+  await p.getByText('Fresh from our shop',{exact:true}).first().waitFor();
+  await button(p,'Add Test greens').waitFor();
+  assert.equal((await photo).status(),200);
+  await p.getByLabel('Find a grocery').fill('සහල්');
+  await button(p,'Add Test rice').click();
+  await button(p,'Basket (2)').click();
+  await button(p,'Test shop (1)').waitFor();
+  await button(p,'Test depot (1)').click();
+  await p.getByText('LKR 290.00',{exact:true}).first().waitFor();
+  await button(p,'Test shop (1)').click();
+  await p.getByText('LKR 210.00',{exact:true}).first().waitFor();
+  assert.equal(await p.getByText('LKR 290.00',{exact:true}).count(),0);
+});

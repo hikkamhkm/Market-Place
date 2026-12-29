@@ -40,6 +40,19 @@ test('rider app shows assigned orders and records pickup and cash delivery', asy
   await page.getByRole('button', { name: `Open assignment #${order.id.slice(0, 8)}`, exact: true }).click();
   await page.getByRole('button', { name: 'Record pickup', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm pickup', exact: true }).click();
+  await page.context().grantPermissions(['geolocation'], { origin });
+  const position = { latitude: 7.72, longitude: 81.67 };
+  await page.context().setGeolocation(position);
+  const tracked = page.waitForResponse(r => r.url().endsWith('/tracking/update') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Share GPS with customer and dispatch' }).click();
+  assert.equal((await tracked).status(), 204);
+  const tracking = () => request('/orders/' + order.id + '/tracking', { token: customer.token });
+  assert.deepEqual((await tracking()).data.tracking.position, position);
+  for (const name of ['Report delay', 'Heavy rain', '5 min', 'Send delay request']) {
+    await page.getByRole('button', { name, exact: true }).click();
+  }
+  await page.getByText(/Heavy rain · 5 min · pending/).waitFor();
+  assert.deepEqual((await tracking()).data.messages, []);
   await page.getByRole('button', { name: 'Mark delivered', exact: true }).click();
   await page.getByLabel('Recipient name').fill('Customer');
   await page.getByRole('button', { name: 'Confirm cash and delivery', exact: true }).click();
@@ -47,5 +60,6 @@ test('rider app shows assigned orders and records pickup and cash delivery', asy
   await page.getByText(/Cash collected/).waitFor();
   assert.equal(await page.getByText('Delivery · Private delivery address', { exact: true }).count(), 0);
   assert.equal((await request(`/orders/${order.id}`, { token: customer.token })).data.order.status, 'delivered');
+  assert.equal((await tracking()).data.tracking, null);
   assert.equal((await stockRow()).on_hand, 1);
 });

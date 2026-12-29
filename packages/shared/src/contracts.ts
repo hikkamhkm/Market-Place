@@ -20,12 +20,35 @@ export interface Location {
   kind: 'shop' | 'warehouse';
 }
 
+export interface Store extends Location {
+  radiusKm?: number;
+  featured?: string[];
+  featuredCategories?: string;
+  cardStyle?: 'classic'|'compact'|'wide';
+  theme: string;
+  slogan: string;
+  logoUrl?: string;
+  bannerUrl?: string;
+  open: boolean;
+  latitude?: number;
+  longitude?: number;
+  areaIds: string[];
+  aliases: string;
+  rating?: number;
+  reviewCount?: number;
+}
+
 export interface StaffLocation extends Location {
   pickupAddress: string;
   active: boolean;
 }
 
 export interface Product {
+  imageUrl?: string;
+  imageUrls?: string[];
+  description?: string;
+  category?: string;
+  aliases?: string;
   id: string;
   name: string;
   unit: string;
@@ -60,6 +83,10 @@ export interface OrderLine {
 }
 
 export interface Quote {
+  originalMinor?: number;
+  originalFeeMinor?: number;
+  discountMinor?: number;
+  code?: string;
   locationId: string;
   areaId: string;
   items: OrderLine[];

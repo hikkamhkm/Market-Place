@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
 import { integration, fixtureActor } from './support.mjs';
 
 test('catalog separates location prices, public availability, and private inventory write access', async (t) => {
@@ -26,7 +30,17 @@ test('catalog separates location prices, public availability, and private invent
 
   const stockPath = (id) => `/staff/locations/${id}/products`;
   const draft = { name: `அரிசி ${prefix}`, unit: '1 kg', priceMinor: 22000, onHand: 3 };
-  const warehouse = await request(stockPath(location.id), { method: 'POST', token: admin.token, body: draft });
+  const media = await mkdtemp(join(tmpdir(), 'catalog-test-'));
+  const previous = process.env.MEDIA_DIR;
+  process.env.MEDIA_DIR = media;
+  cleanup(async () => {
+    if (previous === undefined) delete process.env.MEDIA_DIR;
+    else process.env.MEDIA_DIR = previous;
+    await rm(media, { recursive: true, force: true });
+  });
+  const photo = await sharp({ create: { width: 600, height: 600, channels: 3, background: 'white' } }).jpeg().toBuffer();
+  const warehouse = await request(stockPath(location.id), { method: 'POST', token: admin.token,
+    body: { ...draft, photos: [photo.toString('base64')] }, headers: { 'Content-Type': 'application/vnd.marketplace.photos+json' } });
   assert.equal(warehouse.status, 201);
   const sku = warehouse.data.item.id;
   cleanup(async () => {
@@ -34,6 +48,9 @@ test('catalog separates location prices, public availability, and private invent
     await db('location_products').where({ product_id: sku }).delete();
     await db('products').where({ id: sku }).delete();
   });
+  assert.equal((await request('/catalog-review/' + warehouse.data.reviewId + '/decision', {
+    method: 'POST', token: admin.token, body: { status: 'approved' },
+  })).status, 204);
   await db('location_products').insert({ location_id: shopId, product_id: sku, price_minor: 24500, on_hand: 2, reserved: 1 });
 
   const publicView = await request(`/locations/${shopId}/products?q=${encodeURIComponent('அரிசி')}`);

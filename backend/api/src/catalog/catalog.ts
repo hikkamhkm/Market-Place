@@ -35,6 +35,12 @@ export interface InventoryRow {
 interface Listing extends InventoryRow {
   name: string;
   unit: string;
+  reviewId?: string;
+  photoCount?: number;
+  description?: string;
+  category?: string;
+  categoryId?: string;
+  aliases?: string;
 }
 
 export const uuid = z.uuid().transform((value) => value.toLowerCase());
@@ -49,14 +55,6 @@ const locationQuery = pagination.extend({ kind: z.enum(['warehouse', 'shop']).op
 const productQuery = pagination.extend({ q: z.string().trim().max(100).optional() });
 const categoryInput = z.strictObject({ name: shortName, slug: z.string().trim().min(1).max(140).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), parentId: uuid.optional().nullable() });
 const variantInput = z.strictObject({ skuCode: z.string().trim().min(1).max(80), name: shortName, priceMinor: price, onHand: quantity });
-const mediaInput = z.strictObject({ url: z.url().max(1000), thumbnailUrl: z.url().max(1000).optional(), sortOrder: z.number().int().min(0).max(10000).default(0) });
-
-const newProduct = z.strictObject({
-  name: z.string().trim().min(1).max(160),
-  unit: z.string().trim().min(1).max(40),
-  priceMinor: price,
-  onHand: quantity,
-});
 const updateProduct = z.strictObject({
   priceMinor: price.optional(),
   stockDelta: z.number().int().min(-1_000_000).max(1_000_000).optional(),
@@ -85,9 +83,19 @@ export function areaView(row: AreaRow) {
   return { id: row.id, name: row.name, feeMinor: row.fee_minor, active: Boolean(row.active) };
 }
 
+export function publicPhotoUrls(id: string, count: number) {
+  return Array.from({ length: count }, (_, i) => `/api/v1/product-photos/${id}/${i + 1}`);
+}
+
 function listingView(row: Listing, privateView: boolean) {
+  const imageUrls = row.reviewId ? publicPhotoUrls(row.reviewId, row.photoCount ?? 0) : [];
   return {
     id: row.product_id, name: row.name, unit: row.unit,
+    ...(imageUrls.length > 0 && { imageUrl: imageUrls[0], imageUrls }),
+    ...(row.description && { description: row.description }),
+    ...(row.category && { category: row.category }),
+    ...(privateView && row.categoryId && { categoryId: row.categoryId }),
+    ...(row.aliases && { aliases: row.aliases }),
     priceMinor: row.price_minor, available: row.on_hand - row.reserved,
     ...(privateView && { onHand: row.on_hand, reserved: row.reserved, active: Boolean(row.active) }),
   };
@@ -102,7 +110,7 @@ export async function managesLocation(db: Knex, actor: Actor, location: Location
   return Boolean(member.can_pack) && (operation!=='cancel' || member.staff_role!=='employee');
 }
 
-async function managedLocation(db: Knex, actor: Actor, id: string) {
+export async function managedLocation(db: Knex, actor: Actor, id: string) {
   requireRole(actor, 'shop', 'admin');
   const location = await db<LocationRow>('locations').where({ id }).first();
   if (!location || !(await managesLocation(db, actor, location))) {
@@ -114,8 +122,15 @@ async function managedLocation(db: Knex, actor: Actor, id: string) {
 async function listProducts(db: Knex, locationId: string, query: unknown, privateView: boolean) {
   const { q, page, limit } = productQuery.parse(query);
   const listing = db('location_products as stock').join('products as product', 'product.id', 'stock.product_id')
-    .where('stock.location_id', locationId).select<Listing[]>('stock.*', 'product.name', 'product.unit');
-  if (q) listing.whereRaw('LOCATE(?, product.name) > 0', [q]);
+    .leftJoin('product_reviews as review', function () {
+      this.on('review.location_id', 'stock.location_id').andOn('review.product_id', 'stock.product_id')
+        .andOnVal('review.status', 'approved');
+    })
+    .leftJoin('categories as category', 'category.id', 'review.category_id')
+    .where('stock.location_id', locationId).select<Listing[]>('stock.*', 'product.name', 'product.unit',
+      'review.id as reviewId', 'review.photo_count as photoCount', 'review.description',
+      'category.name as category', 'review.category_id as categoryId', 'review.aliases');
+  if (q) listing.whereRaw("LOCATE(?, CONCAT_WS(' ', product.name, review.aliases, category.name)) > 0", [q]);
   if (!privateView) listing.where('stock.active', true);
   const rows = await listing.orderBy('product.name').orderBy('product.id').limit(limit + 1).offset((page - 1) * limit);
   return pageResult(rows.map((row) => listingView(row, privateView)), page, limit);
@@ -174,26 +189,6 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     res.json(await listProducts(db, location.id, req.query, true));
   });
 
-  router.post('/staff/locations/:id/products', signedIn, async (req, res) => {
-    const actor = currentActor(res);
-    const location = await managedLocation(db, actor, uuid.parse(req.params.id));
-    const input = newProduct.parse(req.body);
-    const item = await db.transaction(async (tx) => {
-      const product = { id: randomUUID(), name: input.name, unit: input.unit };
-      const inventory = { location_id: location.id, product_id: product.id, price_minor: input.priceMinor,
-        on_hand: input.onHand, reserved: 0, active: true };
-      await tx('products').insert(product);
-      await tx('location_products').insert(inventory);
-      await tx('inventory_events').insert({
-        id: randomUUID(), location_id: location.id, product_id: product.id, actor_id: actor.id,
-        event_type: 'created', stock_delta: input.onHand, price_minor: input.priceMinor, active: true,
-      });
-      if (actor.role === 'admin') await recordAdminAudit(tx, actor.id, { action: 'inventory_created', entityType: 'product', entityId: product.id, details: { locationId: location.id } });
-      return { ...inventory, name: product.name, unit: product.unit };
-    });
-    res.status(201).json({ item: listingView(item, true) });
-  });
-
   router.patch('/staff/locations/:id/products/:productId', signedIn, async (req, res) => {
     const actor = currentActor(res);
     const location = await managedLocation(db, actor, uuid.parse(req.params.id));
@@ -201,14 +196,20 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     const input = updateProduct.parse(req.body);
     const item = await db.transaction(async (tx) => {
       const key = { location_id: location.id, product_id: productId };
-      const row = await tx<InventoryRow>('location_products').where(key).forUpdate().first();
+      const row = await tx<InventoryRow & { review_blocked: number }>('location_products').where(key).forUpdate().first();
       if (!row) throw new HttpError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');
+      if (row.review_blocked && input.active) {
+        throw new HttpError(409, 'REVIEW_REQUIRED', 'An administrator must approve this product before publication.');
+      }
       const delta = input.stockDelta ?? 0;
       const onHand = row.on_hand + delta;
       if (onHand < row.reserved || onHand > 1_000_000) {
         throw new HttpError(409, 'STOCK_CONFLICT', 'The adjustment exceeds the allowed or unreserved stock.');
       }
       const values = { on_hand: onHand, price_minor: input.priceMinor ?? row.price_minor, active: input.active ?? row.active };
+      if (values.price_minor !== row.price_minor) {
+        await tx('offer_price_baselines').insert({ ...key, price_minor: row.price_minor }).onConflict().ignore();
+      }
       await tx('location_products').where(key).update(values);
       await tx('inventory_events').insert({
         id: randomUUID(), ...key, actor_id: actor.id, event_type: 'updated',
@@ -249,18 +250,6 @@ export function catalogRoutes(db: Knex, signedIn: RequestHandler) {
     if (!changed && !(await db('product_variants').where(key).first())) throw new HttpError(404, 'VARIANT_NOT_FOUND', 'Variant not found.');
     if (actor.role === 'admin') await recordAdminAudit(db, actor.id, { action:'variant_updated',entityType:'variant',entityId:key.id });
     res.status(204).end();
-  });
-
-  router.post('/staff/locations/:id/products/:productId/media', signedIn, async (req, res) => {
-    const actor = currentActor(res);
-    const location = await managedLocation(db, actor, uuid.parse(req.params.id));
-    const productId = uuid.parse(req.params.productId);
-    const input = mediaInput.parse(req.body);
-    if (!(await db('location_products').where({ location_id: location.id, product_id: productId }).first())) throw new HttpError(404, 'PRODUCT_NOT_FOUND', 'Product not found.');
-    const media = { id: randomUUID(), location_id: location.id, product_id: productId, url: input.url, thumbnail_url: input.thumbnailUrl ?? null, sort_order: input.sortOrder };
-    await db('product_media').insert(media);
-    if (actor.role === 'admin') await recordAdminAudit(db, actor.id, { action:'media_created',entityType:'media',entityId:media.id });
-    res.status(201).json({ media });
   });
 
   router.get('/staff/locations/:id/products/:productId/media', signedIn, async (req, res) => {

@@ -59,8 +59,17 @@ const cartItems = z.array(z.strictObject({ productId: uuid, quantity: z.number()
   .min(1).max(20)
   .refine((items) => new Set(items.map(({ productId }) => productId)).size === items.length)
   .transform((items) => items.sort((a, b) => a.productId.localeCompare(b.productId)));
-export const quoteInput = z.strictObject({ locationId: uuid, areaId: uuid, items: cartItems });
-export const checkoutInput = quoteInput.extend({
+const cartInput = z.strictObject({
+  locationId: uuid, areaId: uuid, items: cartItems,
+  code: z.string().trim().toUpperCase().regex(/^[A-Z0-9_-]{1,32}$/).optional(),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+});
+export const quoteInput = cartInput.refine(
+  pin => (pin.latitude === undefined) === (pin.longitude === undefined),
+  'Provide both coordinates of the delivery pin.',
+);
+export const checkoutInput = quoteInput.safeExtend({
   quoteVersion: z.string().regex(/^[a-f0-9]{64}$/),
   deliveryAddress: z.string().trim().min(5).max(300),
   contactPhone: z.string().trim().regex(/^\+?[\d][\d ()-]{7,23}$/),

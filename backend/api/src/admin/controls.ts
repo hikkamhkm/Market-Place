@@ -16,6 +16,23 @@ export async function recordAdminAudit(db: Knex, actorId: string, input: { actio
 
 export function adminControlRoutes(db: Knex, signedIn: RequestHandler) {
   const router = Router();
+  router.get('/admin/approval-center',signedIn,async(_req,res)=>{
+    requireRole(currentActor(res),'admin');
+    const queues = [
+      ['shops','shop_applications','status','pending'],
+      ['photos','product_reviews','status','pending'],
+      ['offers','offers','status','pending'],
+      ['branding','storefront_versions','status','pending'],
+      ['community','order_complaints','status','open'],
+      ['tracking','dispatch_messages','state','pending'],
+      ['accounts','vendor_payouts','status','pending'],
+    ] as const;
+    const counts=await Promise.all(queues.map(async ([name,table,column,status])=>{
+      const row=await db(table).where(column,status).count('* as n').first();
+      return [name,Number(row?.n??0)];
+    }));
+    res.json(Object.fromEntries(counts));
+  });
   router.get('/notifications', signedIn, async (_req,res) => {
     const items = await db('notifications').where({ user_id: currentActor(res).id })
       .select('id','message','created_at as at').orderBy('id','desc').limit(30);

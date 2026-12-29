@@ -1,0 +1,13 @@
+.community-desk { display: grid; gap: 1rem; min-width: 0; overflow-wrap: anywhere; }
+.community-desk section { background: var(--paper); border: 1px solid var(--border); padding: 1rem; border-radius: 14px; }
+.community-desk article { padding: 1rem 0; border-top: 1px solid var(--border); }
+.community-desk p { margin: .5rem 0; }
+.community-desk .community-tools, .community-desk form { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; margin: .5rem 0; }
+.community-desk label { display: grid; gap: .3rem; max-width: 100%; min-width: 0; flex: 1 1 13rem; }
+.community-desk dl { display: grid; gap: .6rem; grid-template-columns: repeat(auto-fit,minmax(min(155px,100%),1fr)); }
+.community-desk dl div { padding: .75rem; background: var(--mint-soft); border-radius: 10px; }
+.community-desk dd { margin: 0; font-weight: 700; font-size: 1.12rem; color: var(--green); }
+.community-desk .community-bar { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+.community-desk meter { flex: 1; min-width: 4rem; height: 1.3rem; }
+.community-desk details { margin-top: .85rem; }
+.community-desk summary { font-weight: 600; cursor: pointer; }

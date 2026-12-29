@@ -4,5 +4,12 @@
   "private": true,
   "type": "module",
   "exports": "./src/Dashboard.tsx",
-  "dependencies": { "@grocery/shared": "0.1.0", "react": "19.2.3" }
+  "dependencies": {
+    "@grocery/shared": "0.1.0",
+    "leaflet": "^1.9.4",
+    "react": "19.2.3"
+  },
+  "devDependencies": {
+    "@types/leaflet": "^1.9.23"
+  }
 }

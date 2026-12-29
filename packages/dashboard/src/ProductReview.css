@@ -1,0 +1,13 @@
+.product-review, .product-review .pr-card { display: grid; gap: 1rem; min-width: 0; }
+.product-review .pr-card { border: 1px solid var(--border); background: var(--paper); padding: 1.2rem; border-radius: 12px; overflow-wrap: anywhere; }
+.product-review .pr-line { display: flex; align-items: end; gap: .8rem; flex-wrap: wrap; }
+.product-review .pr-line label { flex: 1 1 15rem; min-width: 0; }
+.product-review .pr-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.product-review .pr-grid > * { min-width: 0; }
+.product-review :is(select, input, textarea) { max-width: 100%; min-width: 0; }
+.product-review textarea { font: inherit; border: 1px solid var(--border); border-radius: var(--field); padding: .65rem; }
+.product-review img { width: 112px; height: 112px; object-fit: contain; border: 1px solid var(--border); border-radius: 8px; }
+.product-review .pr-line span { padding: .15rem .6rem; background: var(--mint-soft); border-radius: 1rem; text-transform: capitalize; color: var(--green); }
+.product-review p { margin-bottom: 0; }
+.product-review [role=alert] { color: #932b13; }
+.product-review [role=status] { background: var(--mint-soft); padding: .8rem; border-radius: 8px; }

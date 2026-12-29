@@ -11,9 +11,9 @@ export async function scopeOf(db: Knex, id: string): Promise<string> {
 }
 
 const routes: Record<string, string[]> = {
-  vendor: ['/admin/shop-applications','/admin/shops','/admin/performance'],
-  catalog: ['/admin/categories','/staff/locations'],
-  delivery: ['/orders','/admin/riders','/admin/delivery-areas'],
+  vendor: ['/admin/shop-applications','/admin/shops','/admin/performance','/branding','/admin/community'],
+  catalog: ['/admin/categories','/staff/locations','/catalog-review','/admin/offers'],
+  delivery: ['/orders','/admin/riders','/admin/delivery-areas','/admin/dispatch'],
   audit: ['/admin/audit-events'],
 };
 

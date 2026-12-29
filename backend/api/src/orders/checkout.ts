@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { Knex } from 'knex';
 import { type AreaRow, type InventoryRow, type LocationRow } from '../catalog/catalog.js';
+import { applyOffers } from '../catalog/offers.js';
+import { assertService } from '../catalog/storefront.js';
+import { notifyShop } from './tracking.js';
 import { HttpError } from '../http.js';
 import { fingerprint, type CheckoutInput, type ItemRow, type OrderRow, type QuoteInput } from './model.js';
 
@@ -16,7 +19,7 @@ export async function retryDeadlock<T>(operation: () => Promise<T>): Promise<T> 
   }
 }
 
-async function priceCart(db: Knex, input: QuoteInput, lock: boolean) {
+async function priceCart(db: Knex, input: QuoteInput, customerId: string, lock: boolean) {
   const locationQuery = db<LocationRow>('locations').where({ id: input.locationId, active: true });
   const areaQuery = db<AreaRow>('delivery_areas').where({ id: input.areaId, active: true });
   if (lock) {
@@ -27,6 +30,7 @@ async function priceCart(db: Knex, input: QuoteInput, lock: boolean) {
   if (!location) throw new HttpError(404, 'LOCATION_NOT_FOUND', 'Location not found.');
   const area = await areaQuery.first();
   if (!area) throw new HttpError(422, 'AREA_UNAVAILABLE', 'Delivery is unavailable in this area.');
+  await assertService(db, location.id, area.id, input.latitude, input.longitude);
 
   const catalog = await db<{ id: string; name: string; unit: string }>('products')
     .whereIn('id', input.items.map(({ productId }) => productId));
@@ -36,7 +40,8 @@ async function priceCart(db: Knex, input: QuoteInput, lock: boolean) {
   const inventory: InventoryRow[] = [];
   for (const item of input.items) {
     const product = products.get(item.productId);
-    const query = db<InventoryRow>('location_products').where({ location_id: location.id, product_id: item.productId });
+    const query = db<InventoryRow>('location_products').where({ location_id: location.id, product_id: item.productId })
+      .where('review_blocked', false);
     if (lock) query.forUpdate();
     const row = await query.first();
     if (!row?.active || !product || row.on_hand - row.reserved < item.quantity) {
@@ -46,16 +51,17 @@ async function priceCart(db: Knex, input: QuoteInput, lock: boolean) {
     items.push({ ...item, name: product.name, unit: product.unit, priceMinor: row.price_minor });
   }
 
+  const { feeMinor, redemptions, breakdown } = await applyOffers(db, location.id, customerId, items, area.fee_minor, input.code);
   const subtotalMinor = items.reduce((sum, item) => sum + item.priceMinor * item.quantity, 0);
   const quote = {
-    locationId: location.id, areaId: area.id, items, subtotalMinor, feeMinor: area.fee_minor,
-    totalMinor: subtotalMinor + area.fee_minor, currency: 'LKR',
+    locationId: location.id, areaId: area.id, items, subtotalMinor, feeMinor, ...breakdown,
+    totalMinor: subtotalMinor + feeMinor, currency: 'LKR',
   };
-  return { location, area, inventory, quote: { ...quote, quoteVersion: fingerprint(quote) } };
+  return { location, area, inventory, redemptions, quote: { ...quote, quoteVersion: fingerprint({quote, redemptions}) } };
 }
 
-export async function checkoutQuote(db: Knex, input: QuoteInput) {
-  return (await priceCart(db, input, false)).quote;
+export async function checkoutQuote(db: Knex, input: QuoteInput, customerId: string) {
+  return (await priceCart(db, input, customerId, false)).quote;
 }
 
 export function placeOrder(db: Knex, customerId: string, key: string, input: CheckoutInput) {
@@ -71,7 +77,7 @@ export function placeOrder(db: Knex, customerId: string, key: string, input: Che
       return { id: previous.id, created: false };
     }
 
-    const { location, area, inventory, quote } = await priceCart(tx, input, true);
+    const { location, area, inventory, quote, redemptions } = await priceCart(tx, input, customerId, true);
     if (quote.quoteVersion !== input.quoteVersion) {
       throw new HttpError(409, 'QUOTE_CHANGED', 'Price or delivery fee changed. Review the new total.');
     }
@@ -84,6 +90,13 @@ export function placeOrder(db: Knex, customerId: string, key: string, input: Che
       status: 'placed', cash_status: 'due', checkout_key: key, request_hash: requestHash,
     };
     await tx('orders').insert(order);
+    await notifyShop(tx,order,'New order received.');
+    if (input.latitude !== undefined && input.longitude !== undefined) {
+      await tx('order_destinations').insert({order_id: order.id, latitude: input.latitude, longitude: input.longitude});
+    }
+    if (redemptions.length) {
+      await tx('offer_redemptions').insert(redemptions.map(row => ({order_id: order.id, ...row})));
+    }
     const lines: ItemRow[] = quote.items.map((item) => ({
       order_id: order.id, location_id: location.id, product_id: item.productId,
       name: item.name, unit: item.unit, quantity: item.quantity, price_minor: item.priceMinor,
@@ -97,5 +110,5 @@ export function placeOrder(db: Knex, customerId: string, key: string, input: Che
     }
     await tx('order_events').insert({ order_id: order.id, actor_id: customerId, action: 'placed', status: order.status });
     return { id: order.id, created: true };
-  }));
+  }, { isolationLevel: 'read committed' }));
 }

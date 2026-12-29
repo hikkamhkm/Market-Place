@@ -13,6 +13,7 @@ import { checkoutInput, idempotencyKey, quoteInput, type DeliveryAttemptRow, typ
 const orderQuery = pagination.extend({ status: z.enum(orderStatuses).optional(), locationId: uuid.optional() });
 const secureUrl = z.url({protocol:/^https$/}).max(500);
 const emptyBody = z.strictObject({}).default({});
+const handoverCode = z.string().regex(/^\d{6}$/).optional();
 
 interface OrderViewRow extends OrderRow {
   location_name: string;
@@ -90,7 +91,7 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
 
   router.post('/checkout/quote', signedIn, async (req, res) => {
     requireRole(currentActor(res), 'customer');
-    res.json({ quote: await checkoutQuote(db, quoteInput.parse(req.body)) });
+    res.json({ quote: await checkoutQuote(db, quoteInput.parse(req.body), currentActor(res).id) });
   });
 
   router.post('/orders', signedIn, async (req, res) => {
@@ -151,12 +152,16 @@ export function orderRoutes(db: Knex, signedIn: RequestHandler) {
     const name = z.enum(orderActions).parse(req.params.action);
     const key = idempotencyKey.parse(req.get('Idempotency-Key'));
     const actor = currentActor(res);
-    if (name === 'deliver') {
-      const proof = z.strictObject({ cashCollected: z.literal(true), collectedMinor:z.number().int().nonnegative().optional(), recipientName: z.string().trim().min(1).max(160), notes: z.string().trim().max(1000).optional(), photoUrl: secureUrl.optional(), signatureUrl: secureUrl.optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), deliveredItems: z.array(z.strictObject({ productId: uuid, deliveredQuantity: z.number().int().min(0), returnedQuantity: z.number().int().min(0), reason: z.string().trim().max(500).optional() })).max(100).optional(), issueAttachments: z.array(z.strictObject({ url: secureUrl, type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
+    if (name === 'pickup') {
+      const input = z.strictObject({otp:handoverCode}).parse(req.body ?? {});
+      await performAction(db, actor, id, key, { name, ...input });
+    } else if (name === 'deliver') {
+      const {otp,...delivery} = z.looseObject({otp:handoverCode}).parse(req.body);
+      const proof = z.strictObject({ cashCollected: z.literal(true), collectedMinor:z.number().int().nonnegative().optional(), recipientName: z.string().trim().min(1).max(160), notes: z.string().trim().max(1000).optional(), photoUrl: secureUrl.optional(), signatureUrl: secureUrl.optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), deliveredItems: z.array(z.strictObject({ productId: uuid, deliveredQuantity: z.number().int().min(0), returnedQuantity: z.number().int().min(0), reason: z.string().trim().max(500).optional() })).max(100).optional(), issueAttachments: z.array(z.strictObject({ url: secureUrl, type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(delivery);
       if ((proof.latitude === undefined) !== (proof.longitude === undefined)) {
         throw new HttpError(400,'GPS_PAIR','Supply both latitude and longitude.');
       }
-      await performAction(db, actor, id, key, { name, ...proof });
+      await performAction(db, actor, id, key, { name, ...proof, otp });
     } else if (name === 'fail-delivery') {
       const proof = z.strictObject({ reason: z.string().trim().min(1).max(500), notes: z.string().trim().max(1000).optional(), photoUrl: secureUrl.optional(), latitude: z.number().min(-90).max(90).optional(), longitude: z.number().min(-180).max(180).optional(), issueAttachments: z.array(z.strictObject({ url: secureUrl, type: z.enum(['photo', 'document', 'other']).optional() })).max(10).optional() }).parse(req.body);
       if ((proof.latitude === undefined) !== (proof.longitude === undefined)) {

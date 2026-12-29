@@ -1,4 +1,9 @@
 import { vendorRoutes } from './vendors/routes.js';
+import { storefrontRoutes } from './catalog/storefront.js';
+import { photoRoutes } from './catalog/photos.js';
+import { offerRoutes } from './catalog/offers.js';
+import { communityRoutes } from './vendors/community.js';
+import { trackingRoutes } from './orders/tracking.js';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import type { Knex } from 'knex';
@@ -17,6 +22,9 @@ export function createApp(db: Knex, options: {
   app.disable('x-powered-by');
   if (options.trustProxyHops) app.set('trust proxy', options.trustProxyHops);
   app.use(requestContext);
+  const signedIn = requireSession(db, options);
+  for(const path of ['/api/v1/branding/:id','/api/v1/shop/offers'])
+    app.post(path, signedIn, express.json({limit:'6mb',inflate:false}));
   app.use(express.json({ limit: '32kb' }));
   if (process.env.SERVE_MOBILE_WEB === 'true') {
     app.get('/', (_req, res) => res.type('html').send(`<!doctype html><title>Hikkam Marketplace</title>
@@ -36,7 +44,11 @@ export function createApp(db: Knex, options: {
   });
 
   app.use('/api/v1/auth', identityRoutes(db, options));
-  const signedIn = requireSession(db, options);
+  app.use('/api/v1', storefrontRoutes(db,signedIn));
+  app.use('/api/v1', photoRoutes(db,signedIn));
+  app.use('/api/v1', offerRoutes(db,signedIn));
+  app.use('/api/v1', communityRoutes(db,signedIn));
+  app.use('/api/v1', trackingRoutes(db,signedIn));
   app.use('/api/v1', vendorRoutes(db, signedIn));
   app.use('/api/v1', catalogRoutes(db, signedIn));
   app.use('/api/v1', orderRoutes(db, signedIn));

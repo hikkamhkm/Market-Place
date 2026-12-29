@@ -1,4 +1,5 @@
 import { earn } from '../vendors/finance.js';
+import { transitionTracking, notifyShop } from './tracking.js';
 import { notify, openIssue } from '../admin/access.js';
 import crypto from 'node:crypto';
 import type { OrderAction, OrderStatus } from '@grocery/shared';
@@ -13,10 +14,11 @@ import { recordAdminAudit } from '../admin/controls.js';
 type DeliveryItem = { productId: string; deliveredQuantity: number; returnedQuantity: number; reason?: string };
 type DeliveryProof = { recipientName?: string; notes?: string; photoUrl?: string; signatureUrl?: string; latitude?: number; longitude?: number; deliveredItems?: DeliveryItem[]; issueAttachments?: { url: string; type?: 'photo' | 'document' | 'other' }[] };
 type Action = { name: 'assign'; riderId: string; reason: string }
-  | ({ name: 'deliver'; cashCollected: true; collectedMinor?: number } & DeliveryProof)
+  | ({ name: 'deliver'; cashCollected: true; collectedMinor?: number; otp?:string } & DeliveryProof)
   | ({ name: 'fail-delivery'; reason: string } & DeliveryProof)
   | { name: 'confirm-return'; restock: boolean; reason: string }
-  | { name: Exclude<OrderAction, 'deliver' | 'confirm-return' | 'retry-delivery' | 'fail-delivery'>; reason?: string }
+  | { name: 'pickup'; otp?:string }
+  | { name: Exclude<OrderAction, 'pickup' | 'deliver' | 'confirm-return' | 'retry-delivery' | 'fail-delivery'>; reason?: string }
   | { name: 'retry-delivery'; reason: string };
 
 const dispatchableStatuses: OrderStatus[] = ['placed', 'packing', 'ready', 'delivery_failed'];
@@ -65,9 +67,9 @@ async function changeStock(tx: Knex.Transaction, orderId: string, action: Action
   }
 }
 
-export function performAction(db: Knex, actor: Actor, id: string, key: string, action: Action) {
+export async function performAction(db: Knex, actor: Actor, id: string, key: string, action: Action) {
   const requestHash = fingerprint(action);
-  return retryDeadlock(() => db.transaction(async (tx) => {
+  const failure = await retryDeadlock(() => db.transaction(async (tx) => {
     const order = await tx<OrderRow>('orders').where({ id }).forUpdate().first();
     if (!order) missingOrder();
     const assignment = await tx<AssignmentRow>('delivery_assignments').where({ order_id: id }).first();
@@ -105,6 +107,8 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
         const failed = await tx('delivery_attempts').where({order_id:id,outcome:'failed'}).count('* as n').first();
         if (Number(failed?.n) >= 2) throw new HttpError(409,'RETRY_LIMIT','Two attempts failed. Review and confirm return.');
       }
+      const denied = await transitionTracking(tx, order, actor, action.name, 'otp' in action ? action.otp : undefined);
+      if (denied) return denied;
       await changeStock(tx, id, action);
       status = transition.to;
     }
@@ -145,6 +149,8 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
     await notify(tx, order.customer_id, 'Order #' + id.slice(0,8) + ' - ' +
       (action.name === 'assign' ? 'rider assigned' : status.replaceAll('_',' ')));
     if (action.name === 'assign') await notify(tx,action.riderId,'New assignment #' + id.slice(0,8));
+    if (action.name !== 'pickup') await notifyShop(tx,order,
+      action.name === 'assign' ? 'Rider assigned.' : status.replaceAll('_',' '));
     const cashStatus = status === 'delivered' ? 'collected'
       : status === 'cancelled' || status === 'returned' ? 'void' : order.cash_status;
     await tx('orders').where({ id }).update({ status, cash_status: cashStatus, updated_at: new Date() });
@@ -167,4 +173,5 @@ export function performAction(db: Knex, actor: Actor, id: string, key: string, a
       if (rate >= 0.1) await openIssue(tx,actor.id,'shop',order.location_id,'Vendor cancellation review','At least 10% of orders cancelled by vendor in 30 days.');
     }
   }));
+  if (failure) throw failure;
 }

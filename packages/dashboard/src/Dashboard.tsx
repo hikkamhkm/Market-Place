@@ -1,5 +1,10 @@
 import { AccountOptions, DocumentFields, Review, applicationBody } from './Applications';
 import { VendorAccounts } from './VendorAccounts';
+import { Branding } from './Branding';
+import { ProductReview } from './ProductReview';
+import { Promotions } from './Promotions';
+import { DispatchSupport } from './DispatchSupport';
+import { CommunityDesk } from './CommunityDesk';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ApiError, createApi, formatLkr, orderStatuses, statusLabels,
@@ -9,7 +14,8 @@ import {
 import './dashboard.css';
 
 type StaffRole = 'admin' | 'shop';
-type Tab = 'orders' | 'inventory' | 'shops' | 'areas' | 'controls' | 'accounts';
+type Tab = 'orders' | 'inventory' | 'shops' | 'areas' | 'controls' | 'accounts'
+  | 'branding' | 'photos' | 'offers' | 'tracking' | 'community' | 'approvals';
 const api = createApi();
 
 const portals = {
@@ -26,7 +32,13 @@ function PortalLinks({ role }: { role: StaffRole }) {
 
 const tabs: { id: Tab; label: string }[] = [
   { id: 'orders', label: 'Orders' },
+  { id: 'approvals', label: 'Approval center' },
+  { id: 'tracking', label: 'Delivery support' },
   { id: 'inventory', label: 'Inventory' },
+  { id: 'photos', label: 'Product listings' },
+  { id: 'offers', label: 'Offers' },
+  { id: 'branding', label: 'Shop branding' },
+  { id: 'community', label: 'Reviews & insights' },
   { id: 'shops', label: 'Partner shops' },
   { id: 'areas', label: 'Delivery areas' },
   { id: 'controls', label: 'Admin controls' },
@@ -34,6 +46,12 @@ const tabs: { id: Tab; label: string }[] = [
 ];
 
 const sectionDescriptions: Record<Tab, string> = {
+  approvals:'Open a queue to review requests and record your decision.',
+  branding:'Preview shop identity, opening hours and delivery coverage.',
+  photos:'Manage product details, photos and publishing approval.',
+  offers:'Review discounts, price history and upcoming promotions.',
+  tracking:'Follow pickup and delivery progress.',
+  community:'Review customer feedback, complaints and shop activity.',
   accounts:'Manage shop details, staff, commission and payouts.',
   orders: 'Review orders and move them through packing and pickup.',
   inventory: 'Review availability, update prices, and adjust stock.',
@@ -181,7 +199,9 @@ export function Dashboard({ role }: { role: StaffRole }) {
   const [requestedTab, setTab] = useState<Tab>('orders');
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState('');
-  const access:Record<string,string[]> = {vendor:['shops'],catalog:['inventory'],delivery:['orders','areas'],audit:['controls'],shop:['orders','inventory','accounts']};
+  const access:Record<string,string[]> = {vendor:['shops','branding','community'],catalog:['inventory','photos','offers'],
+    delivery:['orders','areas','tracking'],audit:['controls'],
+    shop:['orders','inventory','accounts','photos','branding','tracking','community','offers']};
   const permitted = access[role==='shop'?'shop':scope];
   const allowedTabs = tabs.filter(item=>!permitted || permitted.includes(item.id));
   const tab = allowedTabs.find(t=>t.id===requestedTab)?.id ?? allowedTabs[0]!.id;
@@ -259,12 +279,19 @@ export function Dashboard({ role }: { role: StaffRole }) {
         <p className="section-description">{sectionDescriptions[tab]}</p>
       </header>
       <Feedback error={signOutError} />
+      <StaffInbox />
       {((role==='shop' && tab==='orders') || tab==='shops') && <Performance vendor={role==='shop'} />}
       {tab === 'orders' && !!pendingApplications.data?.items.length && <div className="notice success" role="status">
         <span>Shop applications are waiting for review. </span>
         <button className="secondary" onClick={() => setTab('shops')}>Review applications</button>
       </div>}
       {tab === 'orders' && <Orders role={role} />}
+      {tab === 'approvals' && role==='admin' && <ApprovalCenter open={setTab}/>}
+      {tab === 'tracking' && <DispatchSupport admin={role==='admin'}/>}
+      {tab === 'branding' && <Branding admin={role==='admin'}/>}
+      {tab === 'photos' && <ProductReview admin={role==='admin'}/>}
+      {tab === 'offers' && <Promotions admin={role==='admin'}/>}
+      {tab === 'community' && <CommunityDesk admin={role==='admin'}/>}
       {tab === 'accounts' && <VendorAccounts admin={role==='admin'} />}
       {tab === 'inventory' && <Inventory role={role} />}
       {role === 'admin' && tab === 'shops' && <Shops />}
@@ -274,16 +301,51 @@ export function Dashboard({ role }: { role: StaffRole }) {
   </div>;
 }
 
+function ApprovalCenter({open}:{open:(tab:Tab)=>void}) {
+  const [revision,refresh]=useState(0);
+  useEffect(()=>{
+    const timer=setInterval(()=>refresh(value=>value+1),30000);
+    return ()=>clearInterval(timer);
+  },[]);
+  const queues=useResource<Partial<Record<Tab,number>>>('/admin/approval-center',revision);
+  const names:Partial<Record<Tab,string>>={tracking:'Delivery delays',shops:'Vendor applications',photos:'Product reviews',
+    branding:'Branding and coverage',community:'New complaints',offers:'Promotions',accounts:'Payout requests'};
+  return <><Loading {...queues}/><div className="approval-grid">
+    {tabs.filter(t=>names[t.id]).sort((a,b)=>Number(b.id==='tracking')-Number(a.id==='tracking') ||
+      (queues.data?.[b.id]??0)-(queues.data?.[a.id]??0)).map(t=>
+        <button key={t.id} className="secondary" onClick={()=>open(t.id)}>{names[t.id]}
+          <strong>{queues.data?.[t.id]??'…'}</strong>Review →</button>)}
+  </div></>;
+}
+
+function StaffInbox(){
+  const [items,setItems]=useState<{id:string;message:string;at:string}[]>([]);
+  const [failed,setFailed]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>;
+    async function read(){
+      try {
+        const result=await api<{items:typeof items}>('/notifications');
+        if(active){setItems(result.items);setFailed(false);}
+      } catch {if(active)setFailed(true);}
+      if(active)timer=setTimeout(()=>void read(),10000);
+    }
+    void read();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[]);
+  return <details className="staff-notices"><summary aria-live="polite">Notifications · {failed?'Refresh unavailable':items[0]?.message??'No updates'}</summary>
+    {items.map(n=><p key={n.id}>{new Date(n.at).toLocaleString()} · {n.message}</p>)}</details>;
+}
+
 function Performance({vendor}:{vendor:boolean}) {
   const data = useResource<{items:{id:string;name:string;total:number;cancelled:number;delivered:number;returned:number}[]}>('/admin/performance');
-  const notices = useResource<{items:{id:number;message:string}[]}>(vendor?'/notifications':null);
-  return <details><summary>Shop performance and notifications · 30 days</summary>
+  return <details><summary>{vendor?'Your shop':'Shop'} performance · 30 days</summary>
     <Loading {...data} />
     {data.data?.items.map(shop=>{
       const rate = Number(shop.total) ? 100*Number(shop.cancelled)/shop.total : 0;
       return <p key={shop.id}>{shop.name} · {shop.total||0} orders · {shop.delivered||0} delivered · {shop.returned||0} returned · {rate.toFixed(1)}% vendor cancellations {rate>=10?'· Review needed':rate>=5?'· Warning':''}</p>;
     })}
-    {notices.data?.items.map(n=><p key={n.id}>{n.message}</p>)}
   </details>;
 }
 
@@ -487,21 +549,8 @@ function Stock({ location }: { location: StaffLocation }) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const refresh = () => setRevision((value) => value + 1);
-  const change = useChange(refresh);
   const path = `/staff/locations/${location.id}/products`;
   const stock = useResource<Page<StockItem>>(`${path}?page=${page}&q=${encodeURIComponent(query)}`, revision);
-
-  function add(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const input = new FormData(form);
-    void change.change(async () => {
-      await api(path, { method: 'POST', body: {
-        name: input.get('name'), unit: input.get('unit'), priceMinor: cents(String(input.get('price'))), onHand: Number(input.get('stock')),
-      } });
-      form.reset();
-    }, 'Product added.');
-  }
 
   return <div className="split inventory-layout">
     <Panel title={location.name} action={<button className="secondary" onClick={refresh}>Refresh</button>}>
@@ -515,25 +564,13 @@ function Stock({ location }: { location: StaffLocation }) {
       {stock.data?.items.map((item) => <StockRow key={item.id} item={item} path={path} refresh={refresh} />)}
       <Pagination result={stock.data} page={page} move={setPage} />
     </Panel>
-    <Panel title="Add product">
-      <form className="form-stack" onSubmit={add}>
-        <label>Product name<input name="name" required maxLength={160} /></label>
-        <label>Unit or pack size<input name="unit" required maxLength={40} placeholder="e.g. 500 g" /></label>
-        <div className="field-pair">
-          <label>Price (LKR)<input name="price" type="number" step="0.01" min="0.01" max="100000" required /></label>
-          <label>Opening stock<input name="stock" type="number" step="1" min="0" max="1000000" required /></label>
-        </div>
-        <Feedback error={change.error} notice={change.notice} />
-        <button disabled={change.busy}>Add product</button>
-      </form>
-    </Panel>
+    <Panel title="Product photos and approval"><p>Use Product listings to add a product or submit new photos. Prices and inventory can be updated here.</p></Panel>
   </div>;
 }
 
 function StockRow({ item, path, refresh }: { item: StockItem; path: string; refresh: () => void }) {
   const change = useChange(refresh);
   const [variantForm, setVariantForm] = useState(false);
-  const [mediaForm, setMediaForm] = useState(false);
   return <details className="stock-row">
     <summary className="stock-heading"><span><strong>{item.name}</strong><small>{item.unit}{item.active ? '' : ' · Inactive'}</small></span>
       <span className="stock-price">{formatLkr(item.priceMinor)}</span>
@@ -553,13 +590,9 @@ function StockRow({ item, path, refresh }: { item: StockItem; path: string; refr
     </form>
     <div className="inline-form">
       <button type="button" className="secondary" onClick={() => setVariantForm((value) => !value)}>Add variant</button>
-      <button type="button" className="secondary" onClick={() => setMediaForm((value) => !value)}>Add image URL</button>
     </div>
     {variantForm && <form className="inline-form" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void change.change(async () => { await api(`${path}/${item.id}/variants`, { method: 'POST', body: { skuCode: data.get('skuCode'), name: data.get('name'), priceMinor: cents(String(data.get('price'))), onHand: Number(data.get('stock')) } }); setVariantForm(false); }, 'Variant added.'); }}>
       <input name="skuCode" placeholder="SKU" required /><input name="name" placeholder="Variant name" required /><input name="price" type="number" step="0.01" placeholder="Price" required /><input name="stock" type="number" min="0" placeholder="Stock" required /><button disabled={change.busy}>Save variant</button>
-    </form>}
-    {mediaForm && <form className="inline-form" onSubmit={(event) => { event.preventDefault(); const data = new FormData(event.currentTarget); void change.change(async () => { await api(`${path}/${item.id}/media`, { method: 'POST', body: { url: data.get('url'), sortOrder: 0 } }); setMediaForm(false); }, 'Image URL added.'); }}>
-      <input name="url" type="url" placeholder="https://... image URL" required /><button disabled={change.busy}>Save image</button>
     </form>}
   </details>;
 }

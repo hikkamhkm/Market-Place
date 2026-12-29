@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { DeliverySupport, GpsSender } from './DeliverySupport';
 import { AppState, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { formatLkr, type Order, type OrderSummary, type Page } from '@grocery/shared';
 import {
@@ -43,6 +44,8 @@ function Assignments({ auth }: { auth: RiderSession }) {
   const { width } = useWindowDimensions();
   const wide = width >= 820;
   const [selected, setSelected] = useState('');
+  const [sharing,setSharing]=useState('');
+  const stop=useCallback(()=>setSharing(''),[]);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
@@ -55,8 +58,11 @@ function Assignments({ auth }: { auth: RiderSession }) {
   }, []);
 
   const queue = useRemote<Page<OrderSummary>>(auth.api, `/rider/assignments?page=${page}`, revision);
-  const assignment = selected ? <Assignment key={selected} auth={auth} id={selected} revision={revision} refresh={refresh} /> : null;
-  return <View style={[styles.workArea, wide && styles.workAreaWide]}>
+  const assignment = selected ? <Assignment key={selected} auth={auth} id={selected} revision={revision} refresh={refresh}
+    sharing={sharing} setSharing={setSharing} /> : null;
+  return <>
+    {!!sharing && <GpsSender api={auth.api} id={sharing} stop={stop}/>}
+    <View style={[styles.workArea, wide && styles.workAreaWide]}>
     {!wide && assignment && <View style={styles.queue}>
       <Button label="Back to assignments" secondary onPress={() => setSelected('')} />
       {assignment}
@@ -81,14 +87,16 @@ function Assignments({ auth }: { auth: RiderSession }) {
       <Pager data={queue.data} page={page} move={setPage} />
     </View>}
     {wide && assignment && <View style={styles.detailWide}>{assignment}</View>}
-  </View>;
+  </View></>;
 }
 
-function Assignment({ auth, id, revision, refresh }: {
+function Assignment({ auth, id, revision, refresh, sharing, setSharing }: {
+  sharing:string; setSharing:(id:string)=>void;
   auth: RiderSession; id: string; revision: number; refresh: () => void;
 }) {
   const [selected, setSelected] = useState<DeliveryAction>();
   const [recipientName, setRecipientName] = useState('');
+  const [otp,setOtp]=useState('');
   const [deliveryNotes, setDeliveryNotes] = useState('');
   const [photoUrl, setPhotoUrl] = useState('');
   const [signatureUrl, setSignatureUrl] = useState('');
@@ -118,10 +126,13 @@ function Assignment({ auth, id, revision, refresh }: {
     void update.run(async () => {
       const deliveredItems = order?.items.map((item) => ({ productId: item.productId, deliveredQuantity: Number(delivered[item.productId] ?? item.quantity), returnedQuantity: Number(returned[item.productId] ?? 0) })) ?? [];
       const proof = { ...(deliveryNotes.trim() && { notes: deliveryNotes.trim() }), ...(photoUrl.trim() && { photoUrl: photoUrl.trim() }), ...(action === 'deliver' && signatureUrl.trim() && { signatureUrl: signatureUrl.trim() }), ...(latitude.trim() && { latitude: Number(latitude) }), ...(longitude.trim() && { longitude: Number(longitude) }), ...(action === 'deliver' && { deliveredItems }), ...(attachmentUrl.trim() && { issueAttachments: [{ url: attachmentUrl.trim(), type: 'photo' as const }] }) };
-      const body = action === 'pickup' ? {} : action === 'deliver'
-        ? { cashCollected: true, collectedMinor, recipientName:recipientName.trim(), ...proof }
+      const handover = otp ? {otp} : {};
+      const body = action === 'pickup' ? handover : action === 'deliver'
+        ? { cashCollected: true, collectedMinor, recipientName:recipientName.trim(), ...proof, ...handover }
         : { reason:failure.trim(), ...proof };
       await idempotent(auth.api, 'delivery', user.id, `/orders/${id}/${action}`, body);
+      setOtp('');
+      if (action!=='pickup' && sharing===id) setSharing('');
       setNotice(action === 'pickup' ? 'Pickup recorded.' : action === 'deliver' ? 'Delivery and cash collection recorded.' : 'Failed delivery attempt recorded.');
       setFailure(''); setRecipientName(''); setDeliveryNotes(''); setPhotoUrl(''); setSignatureUrl('');
       setLatitude(''); setLongitude(''); setAttachmentUrl(''); setDelivered({}); setReturned({});
@@ -135,11 +146,16 @@ function Assignment({ auth, id, revision, refresh }: {
     <Feedback {...details} refresh={refresh} />
     {order && <>
       <OrderInfo order={order} contact />
+      {['picked_up','out_for_delivery'].includes(order.status) &&
+        <DeliverySupport api={auth.api} id={id} sharing={sharing} start={()=>setSharing(id)}/>}
       {order.cashStatus==='due' && selected!=='deliver' && <Label>Cash to collect · {formatLkr(order.totalMinor)}</Label>}
       {order.settlement && <Label>Received {formatLkr(order.settlement.collectedMinor)}</Label>}
       {order.deliveryAttempts?.map(a=><TextLine key={a.attemptNumber}>Attempt {a.attemptNumber} · {a.outcome} · {new Date(a.at).toLocaleString()}</TextLine>)}
       {mayConfirm && selected ? <>
         <TextLine>{confirmation[selected].prompt}</TextLine>
+        {selected!=='fail-delivery' && <TextInput style={styles.input} value={otp} keyboardType="number-pad"
+          accessibilityLabel="Handover code" maxLength={6} onChangeText={v=>setOtp(v.replace(/\D/g,''))}
+          placeholder={selected==='pickup'?'Store code if enabled':'Customer code if enabled'}/>}
         {selected !== 'pickup' && <>
         {selected === 'fail-delivery' && <TextInput accessibilityLabel="Failure reason" placeholder="Failure reason" style={styles.input} value={failure} onChangeText={setFailure} />}
         {selected === 'deliver' && <TextInput accessibilityLabel="Recipient name" placeholder="Recipient name" value={recipientName} onChangeText={setRecipientName} style={styles.input} />}

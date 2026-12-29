@@ -1,6 +1,6 @@
 # Hikkam marketplace ER model
 
-[Field definitions, types and keys](VENDOR_DATA_DICTIONARY.md) · [Migration 010](../backend/database/migrations/010_vendor_accounts.cjs)
+[Field definitions, types and keys](VENDOR_DATA_DICTIONARY.md) · [Migrations](../backend/database/migrations)
 
 ## How a sale becomes a payout
 
@@ -138,9 +138,63 @@ erDiagram
     users ||--o{ notifications : "user_id"
 ```
 
+### Product and storefront approval
+
+```mermaid
+erDiagram
+    categories |o--o{ product_reviews : "category_id"
+    location_products ||--o{ product_reviews : "location_id, product_id"
+    users |o--o{ product_reviews : "reviewed_by"
+    users ||--o{ product_reviews : "submitted_by"
+    locations ||--o{ storefront_versions : "location_id"
+    users ||--o{ storefront_versions : "submitted_by"
+    users |o--o{ storefront_versions : "reviewed_by"
+```
+
+### Campaigns and price history
+
+```mermaid
+erDiagram
+    location_products ||--o{ offers : "location_id, product_id"
+    users ||--o{ offers : "submitted_by"
+    offers |o--o| offers : "previous_id"
+    offers ||--o| offer_banners : "offer_id"
+    offers ||--o{ offer_redemptions : "offer_id"
+    orders ||--o{ offer_redemptions : "order_id"
+    location_products ||--o| offer_price_baselines : "location_id, product_id"
+```
+
+### Delivery tracking
+
+```mermaid
+erDiagram
+    orders ||--o| order_destinations : "order_id"
+    orders ||--o| delivery_tracking : "order_id"
+    orders ||--o{ dispatch_messages : "order_id"
+    users ||--o{ dispatch_messages : "actor_id"
+    users ||--o{ dispatch_messages : "rider_id"
+    users |o--o{ dispatch_messages : "decided_by"
+```
+
+### Customer preferences and community
+
+```mermaid
+erDiagram
+    users ||--o| customer_preferences : "customer_id"
+    users ||--o{ favourite_shops : "customer_id"
+    locations ||--o{ favourite_shops : "location_id"
+    delivery_areas ||--o{ saved_addresses : "area_id"
+    users ||--o{ saved_addresses : "customer_id"
+    orders ||--o| shop_reviews : "order_id"
+    orders ||--o{ order_complaints : "order_id"
+    locations ||--o| stock_alert_settings : "location_id"
+    users ||--o{ product_views : "customer_id"
+    location_products ||--o{ product_views : "location_id, product_id"
+```
+
 ## Technical review
 
-The physical model was checked against MySQL 8.4 after migrations 001 through 010. All 37 application tables, 265 columns and 63 foreign key constraints have matching entries in the linked dictionary. This review covers schema structure and tested behavior. Business sign-off is pending.
+The physical model was checked against MySQL 8.4 after migrations 001 through 017. All 53 application tables, 393 columns and 93 foreign key constraints have matching entries in the linked dictionary. This review covers schema structure and tested behavior. Business sign-off is pending.
 
 | Review area | Finding and decision |
 |---|---|
@@ -167,4 +221,4 @@ An order has LKR 1,000 in goods and LKR 100 delivery. The customer returns LKR 2
 
 ### Rollout
 
-Back up before migrating. Pause writes during schema changes and backfill. Apply migration 010 before starting the new API and deploy the matching dashboards together. Reconcile existing owners, historical commissions and provider references before authorizing any payout. The down migration removes new history and staff permissions. Restore a matched backup if rollback must preserve those records.
+Back up before migrating. Pause writes during schema changes and backfill. Apply through migration 017 before starting the new API and deploy the matching dashboards together. Reconcile existing owners, historical commissions and provider references before authorizing any payout. The down migration removes new history and staff permissions. Restore a matched backup if rollback must preserve those records.
