@@ -139,7 +139,6 @@ export function App() {
           <Button label="Warehouse" secondary selected={kind === 'warehouse'} onPress={() => chooseKind('warehouse')} />
           <Button label="Partner shops" secondary selected={kind === 'shop'} onPress={() => chooseKind('shop')} />
         </Row>
-        <Button label="Refresh shops" secondary onPress={() => setBrowseRevision(n => n + 1)} />
         {kind === 'warehouse' && <View style={styles.locationChoices}>
           <Row>{stores.filter(item => item.kind === kind).map(item => <Button key={item.id} label={item.name} secondary
             selected={source?.id === item.id} onPress={() => chooseStore(item)} />)}</Row>
@@ -149,7 +148,7 @@ export function App() {
       {locations.data && !source && <TextLine muted>No active locations are available.</TextLine>}
       {kind === 'shop' && <ShopDirectory stores={stores} current={source} settings={settings} offers={offers}
         choose={chooseStore} signIn={() => setTab('account')} />}
-      {source?.kind === 'shop' && <ShopHeader key={source.id} store={source} />}
+      {source?.kind === 'shop' && <ShopHeader store={source} />}
       <Feedback {...deals} refresh={() => setBrowseRevision(n => n + 1)} />
       {!target && <Deals stores={stores} offers={offers.filter(o => kind === 'warehouse' || o.locationId === source?.id)}
         view={(store, deal) => {
@@ -173,7 +172,8 @@ export function App() {
         : <View style={[styles.basketLayout, wide && styles.basketWide]}>
           <View style={styles.basketLines}><Card>
             <Label>Items in your basket</Label>
-            {cart.map(({ product, quantity }) => <View key={product.id} style={styles.basketItem}>
+            {cart.map(({ product, quantity }) => <View key={product.id} style={[styles.basketItem, { flexDirection: 'row', alignItems: 'center', gap: 16 }]}>
+            <View style={{ flex: 1, gap: 6 }}>
             <Label>{product.name}</Label><TextLine muted>{product.unit} · {formatLkr(product.priceMinor * quantity)}</TextLine>
             <Row>
               <Button label="−" accessibilityLabel={`Remove one ${product.name}`} secondary onPress={() => updateBasket(product, quantity - 1)} />
@@ -181,6 +181,10 @@ export function App() {
               <Button label="+" accessibilityLabel={`Add one ${product.name}`} secondary disabled={quantity >= Math.min(99, product.available)}
                 onPress={() => updateBasket(product, quantity + 1)} />
             </Row>
+            </View>
+            <View style={{ width: 88, borderRadius: 14, overflow: 'hidden' }}>
+              <ProductImages product={product} />
+            </View>
             </View>)}
             <View style={styles.summaryLine}><Label>Items subtotal</Label><Label>{formatLkr(
               cart.reduce((total, { product, quantity }) => total + product.priceMinor * quantity, 0),

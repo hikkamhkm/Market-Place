@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Button, Card, Feedback, Field, Label, palette, publicApi, Row, TextLine, useAction, useRemote } from '@grocery/mobile-ui';
+import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Button, Card, Feedback, Field, Label, palette, publicApi, Row, TextLine, useRemote } from '@grocery/mobile-ui';
 import { formatLkr, type Store } from '@grocery/shared';
 import type { Settings } from './CustomerPreferences';
-import { currentPin, distanceKm, matcher, media, type Offer, type Point } from './shopping';
+import { matcher, media, type Offer } from './shopping';
 
 const themes: Record<string, string> = {
   green: '#14553d', blue: '#124d83', orange: '#983711', purple: '#582c82',
@@ -12,78 +12,33 @@ const themes: Record<string, string> = {
 export const accent = (store: Store) => themes[store.theme] ?? palette.green;
 const rating = (store: Store) => store.reviewCount ? '★ ' + Number(store.rating).toFixed(1) + ' (' + store.reviewCount + ')' : 'New';
 
-export function ShopDirectory({ stores, current, settings, choose, offers, signIn }: {
+export function ShopDirectory({ stores, current, choose }: {
   stores: Store[]; current?: Store; settings: Settings; choose: (store: Store) => void;
   offers: Offer[]; signIn: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [letter, setLetter] = useState('');
-  const [pin, setPin] = useState<Point>();
-  const [open, setOpen] = useState(false);
-  const [favs, setFavs] = useState(false);
-  const [deals, setDeals] = useState(false);
-  const [limit, setLimit] = useState(6);
-  const gps = useAction();
   const match = matcher(query);
-  const favourite = (id: string) => !!settings.data?.favourites.includes(id);
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ#';
-  const initial = (name: string) => name.trim().toUpperCase().match(/^[A-Z]/)?.[0] ?? '#';
-  const hasDeal = (id: string) => offers.some(o => o.locationId === id && Date.parse(o.endsAt) > Date.now());
-  const results = stores.filter(s => s.kind === 'shop' && match(s.name, s.aliases)
-    && (!open || s.open) && (!favs || favourite(s.id)) && (!deals || hasDeal(s.id)));
-  const list = results.filter(s => !letter || initial(s.name) === letter)
-    .map(s => ({ s, distance: pin && distanceKm(pin, s) }))
-    .sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity) || a.s.name.localeCompare(b.s.name));
-  return <Card>
-    <Field label="Choose a shop" placeholder="Search shops · கடை · කඩය" value={query}
-      onChangeText={v => { setQuery(v); setLetter(''); setLimit(6); }} maxLength={80} />
-    <Row>
-      <Button label="Open now" secondary selected={open} onPress={() => setOpen(!open)} />
-      <Button label="Offers" secondary selected={deals} onPress={() => setDeals(!deals)} />
-      <Button label="Favourites" secondary selected={favs} disabled={settings.busy}
-        onPress={() => settings.data ? setFavs(!favs) : signIn()} />
-      <Button label={pin ? 'Nearest first' : 'Nearby'} secondary selected={!!pin} disabled={gps.busy}
-        onPress={() => pin ? setPin(undefined) : void gps.run(async () => setPin(await currentPin()))} />
-    </Row>
-    <Feedback error={gps.error} pending={gps.busy} />
-    <View style={styles.directory}>
-      <View style={styles.list}>
-        <Row><Label>{list.length} shops {letter && ' · ' + letter}</Label>
-          {!!letter && <Button label="All letters" secondary onPress={() => setLetter('')} />}</Row>
-        {!list.length && <TextLine muted>No matches. Try another name or filter.</TextLine>}
-        {list.slice(0, limit).map(({ s, distance }) => <View key={s.id} style={[styles.shop, { borderLeftColor: accent(s) }]}>
-          <Row>
-            {s.logoUrl && <Image style={styles.logo} source={{ uri: media(s.logoUrl) }} />}
-            <Button label={s.name} secondary selected={current?.id === s.id} onPress={() => choose(s)} />
-            <Button label={favourite(s.id) ? '♥' : '♡'} accessibilityLabel={(favourite(s.id) ? 'Unsave ' : 'Save ') + s.name}
-              secondary selected={favourite(s.id)} disabled={settings.busy}
-              onPress={() => settings.data ? void settings.save({ action: 'favourite', locationId: s.id, enabled: !favourite(s.id) }) : signIn()} />
-          </Row>
-          <TextLine muted>{s.open ? 'Open' : 'Closed'} · {rating(s)}
-            {distance !== undefined && ' · ' + distance.toFixed(1) + ' km'}
-            {hasDeal(s.id) && ' · Offers available'}</TextLine>
-        </View>)}
-        {list.length > limit && <Button label="More shops" secondary onPress={() => setLimit(limit + 6)} />}
+  const shops = stores.filter(store => store.kind === 'shop' && match(store.name, store.aliases))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return <View style={{ backgroundColor: palette.white, borderRadius: 16, padding: 12 }}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false}
+      keyboardShouldPersistTaps="handled" contentContainerStyle={{ alignItems: 'center', gap: 10 }}>
+      <View style={{ width: 200 }}>
+        <Field label="Choose a shop" placeholder="Search shops" value={query}
+          onChangeText={setQuery} maxLength={80} />
       </View>
-      <ScrollView style={styles.alphabet} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-        {[...alphabet].map(l => {
-          const enabled = results.some(s => initial(s.name) === l);
-          return <Pressable key={l} accessibilityRole="button" accessibilityLabel={'Shops starting with ' + l}
-            accessibilityState={{ selected: l === letter, disabled: !enabled }} disabled={!enabled}
-            onPress={() => { setLetter(l === letter ? '' : l); setLimit(6); }}>
-            <Text style={[styles.letter, !enabled && styles.dim, letter === l && styles.active]}>{l}</Text>
-          </Pressable>;
-        })}
-      </ScrollView>
-    </View>
-  </Card>;
+      {shops.map(store => <Button key={store.id} label={store.name} secondary
+        selected={current?.id === store.id} onPress={() => choose(store)} />)}
+      {!shops.length && <TextLine muted>No shops found.</TextLine>}
+    </ScrollView>
+  </View>;
 }
-
 interface Review { id: string; rating: number; comment: string; reply: string | null }
 export function ShopHeader({ store }: { store: Store }) {
   const [show, toggle] = useState(false);
+  useEffect(() => toggle(false), [store.id]);
   const reviews = useRemote<{reviews: Review[]}>(publicApi, show ? '/community/reviews/' + store.id : null);
-  return <>
+  return <View style={{ gap: 14 }}>
     <View style={[styles.cover, { backgroundColor: accent(store) }]}>
       {store.bannerUrl && <Image style={styles.banner} source={{ uri: media(store.bannerUrl) }} />}
       <View style={styles.copy}>
@@ -102,7 +57,7 @@ export function ShopHeader({ store }: { store: Store }) {
         {!!r.reply && <TextLine muted>Shop response · {r.reply}</TextLine>}
       </View>)}
     </Card>}
-  </>;
+  </View>;
 }
 
 function countdown(ms: number) {

@@ -15,14 +15,13 @@ const base = process.env.EXPO_PUBLIC_API_URL
   ?? (Platform.OS === 'web' ? '' : Platform.OS === 'android' ? 'http://10.0.2.2:3000' : 'http://127.0.0.1:3000');
 export const publicApi = createApi({ base });
 
-const webStorage = new Map<string, string>();
-const read = (key: string) => Platform.OS === 'web' ? Promise.resolve(webStorage.get(key) ?? null) : SecureStore.getItemAsync(key);
+const read = async (key: string) => Platform.OS === 'web' ? window.sessionStorage.getItem(key) : SecureStore.getItemAsync(key);
 async function write(key: string, value: string) {
-  if (Platform.OS === 'web') webStorage.set(key, value);
+  if (Platform.OS === 'web') window.sessionStorage.setItem(key, value);
   else await SecureStore.setItemAsync(key, value);
 }
 async function remove(key: string) {
-  if (Platform.OS === 'web') webStorage.delete(key);
+  if (Platform.OS === 'web') window.sessionStorage.removeItem(key);
   else await SecureStore.deleteItemAsync(key);
 }
 
