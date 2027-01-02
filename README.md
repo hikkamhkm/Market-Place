@@ -72,3 +72,4 @@ For a physical device or a hosted API, set `EXPO_PUBLIC_API_URL` to the API orig
 Use `TEST_DATABASE_URL` for both integration suites. The tests run migrations and insert isolated fixtures, then remove them. Never point these tests at an application database. Mobile browser tests run the Expo web exports against the same real API as the dashboard tests. Device testing is a separate pilot acceptance check.
 
 See the [architecture and release notes](docs/ARCHITECTURE.md), [OpenAPI contract](docs/openapi.json), and [engineering practice assessment](docs/ENGINEERING_PRACTICES.md).
+"# marketplace" 
